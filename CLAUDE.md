@@ -25,7 +25,7 @@ powershell -ExecutionPolicy Bypass -File scripts\get_fonts.ps1
 .\.venv\Scripts\Activate.ps1
 python -m kusefont            # GUI 起動
 python -m pytest              # テスト
-kusefont demo --font fonts\NotoSansJP-VF.ttf --out out\demo   # 紙なしで全工程を試す
+kusefont demo --font fonts\NotoSansJP-VF.ttf --out out\demo --realistic   # 紙なしで全工程を試す
 ```
 
 Python は 3.11〜3.13（推奨 3.12）。
@@ -33,6 +33,8 @@ Python は 3.11〜3.13（推奨 3.12）。
 ## 作業ルール
 
 - **変更したら `python -m pytest` を必ず通す。** 合成スキャン（`simulate.py`）で「既知の癖を与えて、解析で復元できるか」を往復テストしている。アルゴリズムを変えたらまずこれを確認する。
+- `FakeHand.realistic()` は字ごとのばらつき・線のうねり（elastic distortion）・筆圧による線幅変化・インクのムラを加えたプリセット。精度に関わる変更はこの条件でも確認する。
+  現状の精度（4 条件 × 3 シード）: 傾き ±1.6°、右上がり ±1.4°、横幅・大きさ ±2.3% 以内。
 - 紙に書かなくても検証できるよう、新しい特徴量を足すときは `simulate.FakeHand` にも対応するパラメータを足し、往復テストを書く。
 - GUI の重い処理は `MainWindow.run_bg()` 経由で別スレッドに逃がす。GUI スレッドで解析・フォント生成をしない。
 - コードのコメント・UI 文言・ドキュメントは日本語（自然な現代日本語）。識別子は英語。

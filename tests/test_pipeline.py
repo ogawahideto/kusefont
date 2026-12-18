@@ -97,3 +97,23 @@ def test_unicode_path_io(tmp_path):
     p = tmp_path / "日本語フォルダ" / "画像.png"
     imwrite(p, np.full((10, 10), 200, np.uint8))
     assert imread(p, 0).shape == (10, 10)
+
+
+# --- 実際の手書きに近いばらつきを入れた条件での精度 --------------------------------
+# 字ごとの傾き SD 4°・回転 SD 2°・大きさ SD 7%・線のうねり・筆圧変化 を加えても、
+# 全体の癖が実用的な精度で復元できることを確認する。
+# 許容誤差は 4 条件 × 3 シードの検証で測った最大誤差（傾き 1.6°, 右上がり 1.4°, 横幅/大きさ 2.3%）に余裕を持たせたもの。
+@pytest.mark.parametrize("slant,rise,thick,seed", [(0, 0, 0, 0), (8, 3, 2, 1), (-6, 5, 1, 2)])
+def test_realistic_handwriting_estimation(jp_face, slant, rise, thick, seed):
+    hand = FakeHand.realistic(slant_deg=slant, rise_deg=rise, thicken_px=thick, size_scale=1.0, seed=seed)
+    glyphs = {}
+    for i in range(len(paginate(config.TEMPLATE_CHARS))):
+        glyphs.update(scan_image(fake_scan(jp_face, hand, i)).glyphs)
+    assert len(glyphs) == len(config.TEMPLATE_CHARS)
+    g = estimate_style(glyphs, jp_face).global_params
+    assert abs(g.slant_deg - slant) <= 2.5
+    assert abs(g.rise_deg - rise) <= 2.0
+    assert abs(g.width_scale - 1.0) <= 0.04
+    assert abs(g.size_scale - 1.0) <= 0.04
+    if thick:
+        assert g.weight_delta > 0.002

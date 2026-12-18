@@ -2,7 +2,7 @@
 
 例（PowerShell）:
     kusefont template out\\template
-    kusefont demo --font fonts\\NotoSansJP-Regular.ttf --out out\\demo
+    kusefont demo --font fonts\\NotoSansJP-Regular.ttf --out out\\demo --realistic
     kusefont import  myproj scans\\p1.jpg scans\\p2.jpg
     kusefont match   myproj --fonts fonts
     kusefont analyze myproj --font fonts\\ZenMaruGothic-Regular.ttf
@@ -89,7 +89,8 @@ def cmd_demo(a) -> None:
     """合成スキャン → 取り込み → 解析 → 書き出し までを一気に実行する。"""
     out = Path(a.out)
     face = _face(a.font, a.index)
-    hand = FakeHand(slant_deg=a.slant, rise_deg=a.rise, thicken_px=a.thicken)
+    kw = dict(slant_deg=a.slant, rise_deg=a.rise, thicken_px=a.thicken, seed=a.seed)
+    hand = FakeHand.realistic(**kw) if a.realistic else FakeHand(**kw)
     scans = []
     for i in range(len(paginate(config.TEMPLATE_CHARS))):
         fp = out / "scans" / f"fake_p{i + 1}.png"
@@ -148,6 +149,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--rise", type=float, default=3.0)
     s.add_argument("--thicken", type=int, default=2)
     s.add_argument("--charset", default="basic")
+    s.add_argument("--realistic", action="store_true", help="字ごとのばらつき・線のうねり・筆圧を加える")
+    s.add_argument("--seed", type=int, default=0)
     s.set_defaults(func=cmd_demo)
 
     a = ap.parse_args(argv)

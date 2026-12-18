@@ -28,6 +28,7 @@ class GlyphMetrics:
     slant_deg: float          # 正 = 右に傾く
     rise_deg: float | None    # 横画の右上がり角度（正 = 右上がり）。横画がなければ None
     roughness: float          # 輪郭のギザつき（0 = 滑らか）
+    upright_width: float = 0.0  # 傾きを戻した状態での横幅（傾きで横幅が水増しされるのを防ぐ）
 
     @property
     def width(self) -> float:
@@ -47,14 +48,25 @@ def _slant(points_xy: np.ndarray, px: int) -> float:
         return 0.0
     xs, ys = points_xy[:, 0].astype(np.float64), points_xy[:, 1].astype(np.float64)
     cy = ys.mean()
-    best, best_score = 0.0, -1.0
-    for a in np.arange(-SLANT_RANGE_DEG, SLANT_RANGE_DEG + 0.5, 1.0):
+
+    def score(a: float) -> float:
         xp = xs + (ys - cy) * math.tan(math.radians(a))
         h = np.bincount(np.clip(np.round(xp).astype(int) + px, 0, 3 * px - 1), minlength=3 * px)
-        score = float((h.astype(np.float64) ** 2).sum())
-        if score > best_score:
-            best, best_score = float(a), score
-    return best
+        # 投影を少しぼかしてから二乗和を取る（量子化で角度が 1° 刻みに張り付くのを防ぐ）
+        h = np.convolve(h.astype(np.float64), [0.25, 0.5, 0.25], "same")
+        return float((h ** 2).sum())
+
+    # 粗く探索 → 最良点の周辺を細かく探索 → 放物線補間
+    coarse = np.arange(-SLANT_RANGE_DEG, SLANT_RANGE_DEG + 0.5, 1.0)
+    best = float(coarse[int(np.argmax([score(a) for a in coarse]))])
+    fine = np.arange(best - 1.0, best + 1.01, 0.25)
+    s = np.array([score(a) for a in fine])
+    i = int(np.argmax(s))
+    if 0 < i < len(fine) - 1:
+        denom = s[i - 1] - 2 * s[i] + s[i + 1]
+        shift = 0.5 * (s[i - 1] - s[i + 1]) / denom if denom != 0 else 0.0
+        return float(fine[i] + np.clip(shift, -0.5, 0.5) * 0.25)
+    return float(fine[i])
 
 
 def _rise(skel: np.ndarray, px: int) -> float | None:
@@ -115,8 +127,10 @@ def measure(binary: np.ndarray) -> GlyphMetrics | None:
 
     sk_y, sk_x = np.nonzero(skel_bool)
     slant = _slant(np.stack([sk_x, sk_y], 1), px)
+    xu = xs + (ys - ys.mean()) * math.tan(math.radians(slant))
+    upright_w = float((xu.max() - xu.min() + 1) / px)
     return GlyphMetrics(bbox, centroid, float(binary.mean() / 255.0), sw, contrast,
-                        slant, _rise(skel, px), _roughness(binary))
+                        slant, _rise(skel, px), _roughness(binary), upright_w)
 
 
 @dataclass
@@ -138,10 +152,14 @@ def compare(user: GlyphMetrics, ref: GlyphMetrics) -> GlyphDelta:
     if user.rise_deg is not None and ref.rise_deg is not None:
         rise = user.rise_deg - ref.rise_deg
     width_ratio = size_ratio = None
+    # 線が太いと外接矩形も線幅の分だけ広がるので、線幅の差を引いて「骨格の大きさ」で比べる
+    sw_diff = user.stroke_width - ref.stroke_width
+    uw, uh = user.upright_width - sw_diff, user.height - sw_diff
+    rw = ref.upright_width
     # 「ー」や「1」のように片方の寸法が極端に小さい字は比率が不安定なので除外
-    if min(user.height, ref.height) > 0.15 and min(user.width, ref.width) > 0.15:
-        width_ratio = (user.width / user.height) / (ref.width / ref.height)
-        size_ratio = user.height / ref.height
+    if min(uh, ref.height) > 0.15 and min(uw, rw) > 0.15:
+        width_ratio = (uw / uh) / (rw / ref.height)
+        size_ratio = uh / ref.height
     return GlyphDelta(
         slant_deg=user.slant_deg - ref.slant_deg,
         rise_deg=rise,
