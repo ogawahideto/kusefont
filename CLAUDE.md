@@ -1,0 +1,83 @@
+# CLAUDE.md — KuseFont 開発ガイド（Claude Code 向け）
+
+このファイルは Claude Code が最初に読む前提で書いています。人間の開発者も同じ内容で作業できます。
+
+## プロジェクト概要
+
+手書き文字をスキャンして「癖」（傾き・右上がり・太さ・字面の大きさ・位置ずれ・揺らぎ）を数値化し、
+それを既存のオープンフォント（OFL）のアウトラインに適用して新しいフォントを作る Windows デスクトップアプリ。
+
+**設計方針：静的解析が主、AI は補助。**
+- 癖の数値化とフォント変形は OpenCV / scikit-image / fontTools / skia-pathops による決定的な処理
+- AI（ONNX）は「雰囲気の近さ」の評価や、将来の未記入字生成などに限定し、出力は必ず静的特徴量で検証する
+- AI が無くても全機能が動くこと（ONNX モデルが無ければ HOG にフォールバック）
+
+詳細は `docs/ARCHITECTURE.md`、今後の作業は `docs/ROADMAP.md`。
+
+## 開発環境（Windows）
+
+```powershell
+# 初回のみ（.venv 作成 + 依存インストール）
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+# OFL フォントのダウンロード（任意。手動で fonts\ に置いても良い）
+powershell -ExecutionPolicy Bypass -File scripts\get_fonts.ps1
+
+.\.venv\Scripts\Activate.ps1
+python -m kusefont            # GUI 起動
+python -m pytest              # テスト
+kusefont demo --font fonts\NotoSansJP-VF.ttf --out out\demo   # 紙なしで全工程を試す
+```
+
+Python は 3.11〜3.13（推奨 3.12）。
+
+## 作業ルール
+
+- **変更したら `python -m pytest` を必ず通す。** 合成スキャン（`simulate.py`）で「既知の癖を与えて、解析で復元できるか」を往復テストしている。アルゴリズムを変えたらまずこれを確認する。
+- 紙に書かなくても検証できるよう、新しい特徴量を足すときは `simulate.FakeHand` にも対応するパラメータを足し、往復テストを書く。
+- GUI の重い処理は `MainWindow.run_bg()` 経由で別スレッドに逃がす。GUI スレッドで解析・フォント生成をしない。
+- コードのコメント・UI 文言・ドキュメントは日本語（自然な現代日本語）。識別子は英語。
+
+## Windows 特有の落とし穴（必ず守る）
+
+1. **画像の読み書きは `io_utils.imread / imwrite` を使う。** `cv2.imread` / `cv2.imwrite` は日本語を含むパスで失敗する。
+2. **テキストファイルは `encoding="utf-8"` を明示する。** 既定は cp932 になる。JSON は `io_utils.read_json / write_json`。
+3. **`opencv-python` ではなく `opencv-python-headless` を使う。** 前者は独自の Qt プラグインを同梱していて PySide6 と衝突する。依存を足すときに通常版が混ざらないよう注意。
+4. コンソール出力は `cli.main()` で UTF-8 に再設定済み。`print` で文字化けしたら `$env:PYTHONUTF8=1` を確認。
+5. パスは `pathlib.Path` で扱い、`/` 連結や `os.sep` 前提のコードを書かない。
+6. ユーザーデータは `io_utils.app_data_dir()`（`%LOCALAPPDATA%\KuseFont`）に置く。Program Files 以下には書き込まない。
+7. フォントのインストールは `winfont.install_user_font`（ユーザー単位・管理者権限不要）。
+
+## フォントのライセンス（重要）
+
+- ベースにできるのは改変・再配布が許可されたフォントのみ。`fonts.discover_fonts` は既定で OFL / Apache 等と判定できたものだけを候補にする。
+- OFL の Reserved Font Name 対策として、出力フォントの名前にベースフォントのファミリー名を含めることを `builder._check_family_name` で禁止している。外さないこと。
+- 出力フォントの name テーブルには、ベースのライセンス文（ID 13/14）と改変元を記録している。
+- Windows 標準フォント（游ゴシック・メイリオ等）は記入シートのラベル描画にだけ使い、ベースにはしない。
+
+## モジュール早見表
+
+| ファイル | 役割 |
+|---|---|
+| `config.py` | 文字セット・テンプレートの寸法。変えたらテスト必須 |
+| `template.py` | 記入シート生成と記入枠の座標計算（スキャン側も同じ関数を使う） |
+| `scan.py` | ArUco 検出 → 台形補正 → 記入枠切り出し → 二値化 |
+| `features.py` | 字形画像からの特徴量（傾き・右上がり・線幅・ギザつき等） |
+| `style.py` | 参照フォントとの差分から `StyleParams` を推定 |
+| `transform.py` | `StyleParams` をアウトラインに適用（オフセット→アフィン→揺らぎ） |
+| `builder.py` | 変形後のグリフから TTF を組み立てる |
+| `matching.py` | 近いベースフォントのランキング |
+| `ai/embedding.py` | 形状埋め込み（ONNX があれば NN、なければ HOG） |
+| `simulate.py` | テスト・デモ用の合成スキャン |
+| `pipeline.py` | GUI/CLI 共通の処理フローとプロジェクト保存 |
+| `gui/app.py` | PySide6 GUI |
+| `winfont.py` | Windows へのフォントインストール |
+
+## exe 化
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
+```
+
+`dist\KuseFont\KuseFont.exe` ができる。インストーラーは `packaging\kusefont.iss` を Inno Setup で開いてビルド。
+**注意：exe 化は Linux 上で作った雛形のため Windows では未検証。** 起動時に scikit-image 関連の import エラーが出たら、
+`build_exe.ps1` の PyInstaller 引数に `--collect-submodules skimage.morphology --collect-submodules skimage.feature` などを足す。

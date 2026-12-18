@@ -1,0 +1,99 @@
+"""合成スキャンを使った往復テスト。
+
+既知の癖で「記入済みシート」を合成し、解析でその癖を復元できるか確かめる。
+アルゴリズムを変更したら、まずこれが通ることを確認する。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from fontTools.ttLib import TTFont
+
+from kusefont import config
+from kusefont.builder import build_font
+from kusefont.features import measure
+from kusefont.fonts import render_glyph
+from kusefont.pipeline import Project
+from kusefont.scan import scan_image
+from kusefont.simulate import FakeHand, fake_scan
+from kusefont.style import StyleEstimate, StyleParams, estimate_style
+from kusefont.template import boxes_for_page, generate_template, paginate
+
+
+def test_template_layout_fits_page(tmp_path):
+    paths = generate_template(tmp_path)
+    assert any(p.suffix == ".pdf" for p in paths)
+    for pc in paginate(config.TEMPLATE_CHARS):
+        for b in boxes_for_page(pc):
+            assert b.x > 0 and b.y > 0
+
+
+def test_scan_recovers_all_cells(jp_face):
+    img = fake_scan(jp_face, FakeHand(page_rotate_deg=3.0, perspective=0.03), page_index=0)
+    res = scan_image(img)
+    expected = [c for c in paginate(config.TEMPLATE_CHARS)[0]]
+    assert res.page_index == 0
+    assert res.markers_found == 4
+    assert set(res.glyphs) == set(expected)
+
+
+def test_second_page_detected(jp_face):
+    res = scan_image(fake_scan(jp_face, FakeHand(), page_index=1))
+    assert res.page_index == 1
+    assert len(res.glyphs) > 20
+
+
+@pytest.mark.parametrize("slant,rise", [(0.0, 0.0), (10.0, 0.0), (-6.0, 4.0)])
+def test_style_estimation_roundtrip(jp_face, slant, rise):
+    hand = FakeHand(slant_deg=slant, rise_deg=rise, thicken_px=0, size_scale=1.0)
+    glyphs = {}
+    for i in range(len(paginate(config.TEMPLATE_CHARS))):
+        glyphs.update(scan_image(fake_scan(jp_face, hand, i)).glyphs)
+    est = estimate_style(glyphs, jp_face)
+    g = est.global_params
+    assert abs(g.slant_deg - slant) <= 1.5
+    assert abs(g.rise_deg - rise) <= 1.5
+    assert abs(g.width_scale - 1.0) <= 0.08
+
+
+def test_thicker_handwriting_gives_positive_weight(jp_face):
+    glyphs = scan_image(fake_scan(jp_face, FakeHand(slant_deg=0, rise_deg=0, thicken_px=3), 0)).glyphs
+    assert estimate_style(glyphs, jp_face).global_params.weight_delta > 0.003
+
+
+def test_build_applies_slant(jp_face, tmp_path):
+    est = StyleEstimate(StyleParams(slant_deg=12.0))
+    out = build_font(jp_face, est, tmp_path / "t.ttf", "TestHand", charset="latin+kana")
+    font = TTFont(out)
+    assert font["name"].getDebugName(1) == "TestHand"
+    assert ord("あ") in font.getBestCmap()
+    # 書き出したフォントを描画して、傾きが付いていることを確認
+    from kusefont.fonts import FontFace
+    m = measure(render_glyph(FontFace(str(out), 0, "TestHand", "", True), "H"))
+    base = measure(render_glyph(jp_face, "H"))
+    assert m.slant_deg - base.slant_deg == pytest.approx(12.0, abs=2.0)
+
+
+def test_build_rejects_base_family_name(jp_face, tmp_path):
+    with pytest.raises(ValueError):
+        build_font(jp_face, StyleEstimate(StyleParams()), tmp_path / "x.ttf", jp_face.family + " Hand")
+
+
+def test_project_save_load(jp_face, tmp_path):
+    p = Project(tmp_path / "proj")
+    p.glyphs = {"あ": np.zeros((config.GLYPH_PX,) * 2, np.uint8) + 255}
+    p.base = jp_face
+    p.estimate = StyleEstimate(StyleParams(slant_deg=3.0))
+    p.save()
+    q = Project.load(tmp_path / "proj")
+    assert q.base == jp_face
+    assert q.estimate.global_params.slant_deg == 3.0
+    assert set(q.glyphs) == {"あ"}
+
+
+def test_unicode_path_io(tmp_path):
+    from kusefont.io_utils import imread, imwrite
+    p = tmp_path / "日本語フォルダ" / "画像.png"
+    imwrite(p, np.full((10, 10), 200, np.uint8))
+    assert imread(p, 0).shape == (10, 10)

@@ -1,0 +1,127 @@
+"""変形したアウトラインから新しい TrueType フォントを組み立てる。"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pathops
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.cu2quPen import Cu2QuPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+from . import config
+from .fonts import FontFace, open_font
+from .style import StyleEstimate, StyleParams
+from .transform import GlyphFrame, new_advance, transform_path
+
+ProgressFn = Callable[[int, int], None]
+
+
+def resolve_charset(spec: str) -> str:
+    """'basic' / 'latin' / 'kana' / 'all' を '+' でつないだ指定、または任意の文字列。"""
+    if spec == "all":
+        return ""
+    parts = spec.split("+")
+    if all(p in config.CHARSETS for p in parts):
+        return "".join(config.CHARSETS[p] for p in parts)
+    return spec
+
+
+def _check_family_name(base_family: str, new_family: str) -> None:
+    # OFL の Reserved Font Name 対策：ベースのファミリー名を含む名前は使わない
+    if base_family.lower() in new_family.lower() or not new_family.strip():
+        raise ValueError(f"フォント名にベースフォント名（{base_family}）を含めないでください。")
+
+
+def build_font(
+    base: FontFace,
+    estimate: StyleEstimate,
+    out_path: str | Path,
+    family_name: str,
+    charset: str = "basic",
+    strength: float = 1.0,
+    per_char_blend: float = 0.5,
+    progress: ProgressFn | None = None,
+) -> Path:
+    src = open_font(base.path, base.index)
+    _check_family_name(base.family, family_name)
+
+    upm = src["head"].unitsPerEm
+    os2 = src["OS/2"]
+    hhea = src["hhea"]
+    center_y = (os2.sTypoAscender + os2.sTypoDescender) / 2
+    cmap = src.getBestCmap()
+    hmtx = src["hmtx"]
+    glyphset = src.getGlyphSet()
+
+    chars = resolve_charset(charset)
+    codepoints = sorted(cmap) if not chars else sorted({ord(c) for c in chars if ord(c) in cmap})
+    names = [".notdef"] + sorted({cmap[cp] for cp in codepoints} - {".notdef"})
+
+    g_params = estimate.global_params.scaled(strength)
+    rev = {}
+    for cp in codepoints:
+        rev.setdefault(cmap[cp], chr(cp))
+
+    glyphs, metrics = {}, {}
+    for i, name in enumerate(names):
+        adv = hmtx[name][0] if name in hmtx.metrics else upm
+        frame = GlyphFrame(upm, adv, center_y)
+        ch = rev.get(name)
+        params = g_params
+        if ch in estimate.per_char and per_char_blend > 0:
+            params = g_params.blend(estimate.per_char[ch].scaled(strength), per_char_blend)
+
+        path = pathops.Path()
+        glyphset[name].draw(path.getPen(glyphSet=glyphset))
+        if name != ".notdef" and len(path) > 0:
+            path = transform_path(path, params, frame, name)
+
+        ttpen = TTGlyphPen(None)
+        path.draw(Cu2QuPen(ttpen, max_err=1.0, reverse_direction=False))
+        glyphs[name] = ttpen.glyph()
+        metrics[name] = new_advance(params if name != ".notdef" else StyleParams(), frame)
+        if progress and (i % 50 == 0 or i == len(names) - 1):
+            progress(i + 1, len(names))
+
+    fb = FontBuilder(upm, isTTF=True)
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({cp: cmap[cp] for cp in codepoints})
+    fb.setupGlyf(glyphs)
+    glyf = fb.font["glyf"]
+    fb.setupHorizontalMetrics({n: (metrics[n], getattr(glyf[n], "xMin", 0)) for n in names})
+    fb.setupHorizontalHeader(ascent=hhea.ascent, descent=hhea.descent)
+
+    base_name = src["name"]
+    license_text = base_name.getDebugName(13) or ""
+    license_url = base_name.getDebugName(14) or ""
+    ps_name = "".join(ch for ch in family_name if ch.isascii() and ch.isalnum()) or "KuseFont"
+    fb.setupNameTable({
+        "familyName": family_name,
+        "styleName": "Regular",
+        "uniqueFontIdentifier": f"{ps_name}-Regular;{int(time.time())}",
+        "fullName": f"{family_name} Regular",
+        "psName": f"{ps_name}-Regular",
+        "version": "Version 1.000",
+        "copyright": (base_name.getDebugName(0) or "") + f" Modified with KuseFont from {base.family}.",
+        "licenseDescription": license_text,
+        "licenseInfoURL": license_url,
+        "description": f"Derived from {base.family} by applying handwriting style parameters.",
+    })
+    fb.setupOS2(
+        sTypoAscender=os2.sTypoAscender, sTypoDescender=os2.sTypoDescender,
+        sTypoLineGap=os2.sTypoLineGap, usWinAscent=os2.usWinAscent, usWinDescent=os2.usWinDescent,
+        achVendID="NONE", usWeightClass=400, fsType=0,
+        ulUnicodeRange1=os2.ulUnicodeRange1, ulUnicodeRange2=os2.ulUnicodeRange2,
+        ulUnicodeRange3=os2.ulUnicodeRange3, ulUnicodeRange4=os2.ulUnicodeRange4,
+        ulCodePageRange1=getattr(os2, "ulCodePageRange1", 1),
+        ulCodePageRange2=getattr(os2, "ulCodePageRange2", 0),
+    )
+    fb.setupPost()
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fb.save(str(out_path))
+    return out_path

@@ -1,0 +1,158 @@
+"""コマンドライン版。GUI と同じ処理を呼ぶので、開発時の動作確認にも使う。
+
+例（PowerShell）:
+    kusefont template out\\template
+    kusefont demo --font fonts\\NotoSansJP-Regular.ttf --out out\\demo
+    kusefont import  myproj scans\\p1.jpg scans\\p2.jpg
+    kusefont match   myproj --fonts fonts
+    kusefont analyze myproj --font fonts\\ZenMaruGothic-Regular.ttf
+    kusefont build   myproj --name "MyHand" --out out\\MyHand.ttf
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import config
+from .fonts import FontFace, list_faces
+from .io_utils import imwrite
+from .pipeline import Project
+from .simulate import FakeHand, fake_scan
+from .template import generate_template, paginate
+
+
+def _face(path: str, index: int) -> FontFace:
+    faces = list_faces(path)
+    if not faces:
+        sys.exit(f"フォントを開けません: {path}")
+    face = faces[min(index, len(faces) - 1)]
+    if not face.license_ok:
+        print(f"警告: {face.label} はオープンライセンス（OFL 等）と判定できませんでした。"
+              "改変・配布できるか必ず確認してください。", file=sys.stderr)
+    return face
+
+
+def _project(path: str) -> Project:
+    p = Path(path)
+    return Project.load(p) if (p / "project.json").exists() else Project(p)
+
+
+def _progress(i: int, n: int) -> None:
+    print(f"\r  {i}/{n} グリフ", end="", flush=True)
+    if i == n:
+        print()
+
+
+def cmd_template(a) -> None:
+    for p in generate_template(a.out):
+        print(p)
+
+
+def cmd_import(a) -> None:
+    proj = _project(a.project)
+    n = proj.import_scans(a.images)
+    for w in proj.warnings:
+        print("警告:", w)
+    proj.save()
+    print(f"{n} 文字を取り込みました（合計 {len(proj.glyphs)} 文字）")
+
+
+def cmd_match(a) -> None:
+    proj = _project(a.project)
+    for r in proj.suggest_bases(a.fonts, a.top):
+        print(f"{r.score:6.2f}  {r.face.label:40s} {r.face.path}#{r.face.index}")
+
+
+def cmd_analyze(a) -> None:
+    proj = _project(a.project)
+    proj.base = _face(a.font, a.index)
+    est = proj.analyze()
+    proj.save()
+    print(f"解析に使った文字: {len(est.used_chars)}")
+    print(json.dumps(est.global_params.to_dict(), ensure_ascii=False, indent=2))
+
+
+def cmd_build(a) -> None:
+    proj = _project(a.project)
+    proj.family_name = a.name or proj.family_name
+    proj.strength = a.strength
+    proj.charset = a.charset
+    out = proj.build(a.out, _progress)
+    proj.save()
+    print(out)
+
+
+def cmd_demo(a) -> None:
+    """合成スキャン → 取り込み → 解析 → 書き出し までを一気に実行する。"""
+    out = Path(a.out)
+    face = _face(a.font, a.index)
+    hand = FakeHand(slant_deg=a.slant, rise_deg=a.rise, thicken_px=a.thicken)
+    scans = []
+    for i in range(len(paginate(config.TEMPLATE_CHARS))):
+        fp = out / "scans" / f"fake_p{i + 1}.png"
+        imwrite(fp, fake_scan(face, hand, i))
+        scans.append(fp)
+    proj = Project(out / "project", family_name="KuseDemo", charset=a.charset)
+    print(f"取り込み: {proj.import_scans(scans)} 文字")
+    proj.base = face
+    est = proj.analyze()
+    print("与えた癖:", hand)
+    print("推定結果:", json.dumps(est.global_params.to_dict(), indent=2))
+    proj.save()
+    print(proj.build(out / "KuseDemo.ttf", _progress))
+
+
+def main(argv: list[str] | None = None) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Windows コンソール（cp932）対策
+    ap = argparse.ArgumentParser(prog="kusefont", description="手書きの癖からフォントを作る")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("template", help="記入シート（PDF/PNG）を出力")
+    s.add_argument("out")
+    s.set_defaults(func=cmd_template)
+
+    s = sub.add_parser("import", help="スキャン画像を取り込む")
+    s.add_argument("project")
+    s.add_argument("images", nargs="+")
+    s.set_defaults(func=cmd_import)
+
+    s = sub.add_parser("match", help="近いベースフォントを探す")
+    s.add_argument("project")
+    s.add_argument("--fonts", nargs="+", default=["fonts"])
+    s.add_argument("--top", type=int, default=5)
+    s.set_defaults(func=cmd_match)
+
+    s = sub.add_parser("analyze", help="ベースフォントを決めて癖を推定")
+    s.add_argument("project")
+    s.add_argument("--font", required=True)
+    s.add_argument("--index", type=int, default=0, help="TTC 内のフェイス番号")
+    s.set_defaults(func=cmd_analyze)
+
+    s = sub.add_parser("build", help="フォントを書き出す")
+    s.add_argument("project")
+    s.add_argument("--out", required=True)
+    s.add_argument("--name")
+    s.add_argument("--strength", type=float, default=1.0)
+    s.add_argument("--charset", default="basic", help="basic / latin / kana / all / latin+kana / 任意の文字列")
+    s.set_defaults(func=cmd_build)
+
+    s = sub.add_parser("demo", help="合成データで全工程を試す（紙不要）")
+    s.add_argument("--font", required=True)
+    s.add_argument("--index", type=int, default=0)
+    s.add_argument("--out", default="out/demo")
+    s.add_argument("--slant", type=float, default=8.0)
+    s.add_argument("--rise", type=float, default=3.0)
+    s.add_argument("--thicken", type=int, default=2)
+    s.add_argument("--charset", default="basic")
+    s.set_defaults(func=cmd_demo)
+
+    a = ap.parse_args(argv)
+    a.func(a)
+
+
+if __name__ == "__main__":
+    main()
