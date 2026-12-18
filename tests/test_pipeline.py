@@ -117,3 +117,21 @@ def test_realistic_handwriting_estimation(jp_face, slant, rise, thick, seed):
     assert abs(g.size_scale - 1.0) <= 0.04
     if thick:
         assert g.weight_delta > 0.002
+
+
+def test_import_font_as_reference(jp_face, tmp_path):
+    """フォントを手本にすると、同じフォントをベースにしたとき癖はほぼゼロになるはず。"""
+    p = Project(tmp_path / "proj")
+    n = p.import_font(jp_face)
+    assert n == len(config.TEMPLATE_CHARS)
+    p.base = jp_face
+    g = p.analyze().global_params
+    assert abs(g.slant_deg) < 0.5 and abs(g.rise_deg) < 0.5
+    assert abs(g.weight_delta) < 0.002 and abs(g.width_scale - 1) < 0.01
+
+
+def test_bench_runs(jp_face):
+    from kusefont.evaluate import bench
+    r = bench(jp_face, jp_face, chars="あいうABC")
+    assert r.before_iou == pytest.approx(1.0)
+    assert r.after_iou > 0.9

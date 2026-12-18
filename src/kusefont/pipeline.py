@@ -71,6 +71,22 @@ class Project:
         self.warnings = warnings
         return len(glyphs)
 
+    def import_font(self, face: FontFace, chars: str = config.TEMPLATE_CHARS) -> int:
+        """手書き風フォントを「手本」として取り込む（スキャンの代わり）。
+
+        記入枠と同じ座標系で描画するので、以降の解析はスキャンと同じ流れで使える。
+        測るのは傾きや太さなどの数値だけで、手本フォントのアウトライン自体は出力に入らない。
+        """
+        from .fonts import has_glyph, render_glyph
+
+        n = 0
+        for ch in chars:
+            if has_glyph(face, ch):
+                self.glyphs[ch] = render_glyph(face, ch, config.GLYPH_PX)
+                n += 1
+        self.warnings = []
+        return n
+
     def suggest_bases(self, font_dirs: list[str | Path], top_k: int = 5) -> list[matching.MatchResult]:
         return matching.rank_fonts(self.glyphs, discover_fonts(font_dirs), top_k)
 

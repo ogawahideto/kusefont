@@ -16,6 +16,8 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
 from . import config
 from .fonts import FontFace, list_faces
 from .io_utils import imwrite
@@ -60,6 +62,16 @@ def cmd_import(a) -> None:
     print(f"{n} 文字を取り込みました（合計 {len(proj.glyphs)} 文字）")
 
 
+def cmd_import_font(a) -> None:
+    faces = list_faces(a.font)
+    if not faces:
+        sys.exit(f"フォントを開けません: {a.font}")
+    proj = _project(a.project)
+    n = proj.import_font(faces[min(a.index, len(faces) - 1)])
+    proj.save()
+    print(f"{n} 文字を手本フォントから取り込みました")
+
+
 def cmd_match(a) -> None:
     proj = _project(a.project)
     for r in proj.suggest_bases(a.fonts, a.top):
@@ -83,6 +95,25 @@ def cmd_build(a) -> None:
     out = proj.build(a.out, _progress)
     proj.save()
     print(out)
+
+
+def cmd_bench(a) -> None:
+    """手書き風フォントを正解にして、癖の転写でどれだけ近づくかを測る。"""
+    from .evaluate import bench
+
+    base = _face(a.base, a.index)
+    results = []
+    for f in a.targets:
+        faces = list_faces(f)
+        if not faces:
+            print(f"スキップ（開けません）: {f}")
+            continue
+        r = bench(faces[0], base, strength=a.strength, per_char_blend=a.blend)
+        results.append(r)
+        print(r.line())
+    if results:
+        gain = np.mean([r.after_iou - r.before_iou for r in results])
+        print(f"平均: 重なりの改善 {gain:+.3f}")
 
 
 def cmd_demo(a) -> None:
@@ -121,6 +152,12 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("images", nargs="+")
     s.set_defaults(func=cmd_import)
 
+    s = sub.add_parser("import-font", help="手書き風フォントを手本として取り込む（スキャンの代わり）")
+    s.add_argument("project")
+    s.add_argument("font")
+    s.add_argument("--index", type=int, default=0)
+    s.set_defaults(func=cmd_import_font)
+
     s = sub.add_parser("match", help="近いベースフォントを探す")
     s.add_argument("project")
     s.add_argument("--fonts", nargs="+", default=["fonts"])
@@ -140,6 +177,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--strength", type=float, default=1.0)
     s.add_argument("--charset", default="basic", help="basic / latin / kana / all / latin+kana / 任意の文字列")
     s.set_defaults(func=cmd_build)
+
+    s = sub.add_parser("bench", help="手書き風フォントを正解にして精度を測る")
+    s.add_argument("targets", nargs="+", help="手本にする手書き風フォント")
+    s.add_argument("--base", required=True)
+    s.add_argument("--index", type=int, default=0)
+    s.add_argument("--strength", type=float, default=1.0)
+    s.add_argument("--blend", type=float, default=0.5)
+    s.set_defaults(func=cmd_bench)
 
     s = sub.add_parser("demo", help="合成データで全工程を試す（紙不要）")
     s.add_argument("--font", required=True)

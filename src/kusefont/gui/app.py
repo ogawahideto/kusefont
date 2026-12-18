@@ -157,7 +157,8 @@ class MainWindow(QMainWindow):
         row.addWidget(self.project_label, 1)
         for text, slot in [("プロジェクトを開く…", self._open_project),
                            ("新規プロジェクト…", self._new_project),
-                           ("スキャン画像を追加…", self._add_scans)]:
+                           ("スキャン画像を追加…", self._add_scans),
+                           ("フォントを手本にする…", self._import_font)]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             row.addWidget(b)
@@ -223,6 +224,22 @@ class MainWindow(QMainWindow):
             self.import_msg.setText(msg)
 
         self.run_bg(self.project.import_scans, files, busy="スキャンを解析中…", on_done=done)
+
+    def _import_font(self):
+        f, _ = QFileDialog.getOpenFileName(self, "手本にする手書き風フォント", "", "フォント (*.ttf *.otf *.ttc *.otc)")
+        if not f:
+            return
+        faces = list_faces(f)
+        if not faces:
+            QMessageBox.warning(self, "エラー", "フォントを開けませんでした。")
+            return
+
+        def done(n):
+            self.project.save()
+            self._refresh_glyphs()
+            self.import_msg.setText(f"{faces[0].label} から {n} 文字を手本として取り込みました。")
+
+        self.run_bg(self.project.import_font, faces[0], busy="フォントを取り込み中…", on_done=done)
 
     # --- 3. ベース選び・解析 ------------------------------------------------------
     def _tab_base(self) -> QWidget:

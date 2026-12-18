@@ -35,6 +35,10 @@ Python は 3.11〜3.13（推奨 3.12）。
 - **変更したら `python -m pytest` を必ず通す。** 合成スキャン（`simulate.py`）で「既知の癖を与えて、解析で復元できるか」を往復テストしている。アルゴリズムを変えたらまずこれを確認する。
 - `FakeHand.realistic()` は字ごとのばらつき・線のうねり（elastic distortion）・筆圧による線幅変化・インクのムラを加えたプリセット。精度に関わる変更はこの条件でも確認する。
   現状の精度（4 条件 × 3 シード）: 傾き ±1.6°、右上がり ±1.4°、横幅・大きさ ±2.3% 以内。
+- **手書き風フォントでのベンチマーク**：`kusefont bench samples\handwriting\*.ttf --base fonts\NotoSansJP-VF.ttf`
+  手書き風の OFL フォント（Klee One・よもぎ・はちまるポップ・Zen Kurenaido、`get_fonts.ps1` で取得）を正解にして、
+  癖の転写で手本にどれだけ近づくか（形状距離・重なり率）を測る。変形の改善はこの数値で評価する。
+  現状（Noto Sans JP ベース）: 重なり率の平均改善 +0.052。
 - 紙に書かなくても検証できるよう、新しい特徴量を足すときは `simulate.FakeHand` にも対応するパラメータを足し、往復テストを書く。
 - GUI の重い処理は `MainWindow.run_bg()` 経由で別スレッドに逃がす。GUI スレッドで解析・フォント生成をしない。
 - コードのコメント・UI 文言・ドキュメントは日本語（自然な現代日本語）。識別子は英語。
@@ -70,6 +74,7 @@ Python は 3.11〜3.13（推奨 3.12）。
 | `matching.py` | 近いベースフォントのランキング |
 | `ai/embedding.py` | 形状埋め込み（ONNX があれば NN、なければ HOG） |
 | `simulate.py` | テスト・デモ用の合成スキャン |
+| `evaluate.py` | 手書き風フォントを正解にしたベンチマーク |
 | `pipeline.py` | GUI/CLI 共通の処理フローとプロジェクト保存 |
 | `gui/app.py` | PySide6 GUI |
 | `winfont.py` | Windows へのフォントインストール |

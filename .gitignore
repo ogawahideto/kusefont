@@ -8,3 +8,4 @@ out/
 fonts/*
 !fonts/README.md
 *.spec
+samples/
