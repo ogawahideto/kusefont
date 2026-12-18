@@ -140,18 +140,19 @@ class GlyphDelta:
     slant_deg: float
     rise_deg: float | None
     width_ratio: float | None   # 縦横比の比（>1 で横長に書く）
-    size_ratio: float | None    # 字面の高さの比
+    size_ratio: float | None    # 字面の高さの比（縦方向の倍率）
     dx: float                   # 重心のずれ（em 比）
     dy: float
     stroke_width: float         # 書き手の線幅（絶対値, em 比）
     roughness: float            # ギザつきの差
+    x_ratio: float | None = None  # 字面の幅の比（横方向の倍率）
 
 
 def compare(user: GlyphMetrics, ref: GlyphMetrics) -> GlyphDelta:
     rise = None
     if user.rise_deg is not None and ref.rise_deg is not None:
         rise = user.rise_deg - ref.rise_deg
-    width_ratio = size_ratio = None
+    width_ratio = size_ratio = x_ratio = None
     # 線が太いと外接矩形も線幅の分だけ広がるので、線幅の差を引いて「骨格の大きさ」で比べる
     sw_diff = user.stroke_width - ref.stroke_width
     uw, uh = user.upright_width - sw_diff, user.height - sw_diff
@@ -160,11 +161,13 @@ def compare(user: GlyphMetrics, ref: GlyphMetrics) -> GlyphDelta:
     if min(uh, ref.height) > 0.15 and min(uw, rw) > 0.15:
         width_ratio = (uw / uh) / (rw / ref.height)
         size_ratio = uh / ref.height
+        x_ratio = uw / rw
     return GlyphDelta(
         slant_deg=user.slant_deg - ref.slant_deg,
         rise_deg=rise,
         width_ratio=width_ratio,
         size_ratio=size_ratio,
+        x_ratio=x_ratio,
         dx=user.centroid[0] - ref.centroid[0],
         dy=user.centroid[1] - ref.centroid[1],
         stroke_width=user.stroke_width,

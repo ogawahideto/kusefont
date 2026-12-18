@@ -6,6 +6,7 @@
 指標:
     shape_dist  形状埋め込み（HOG または ONNX）のコサイン距離。小さいほど近い
     iou         記入枠座標系で重ねたときのインクの重なり率。大きいほど近い
+    sb_err      英数字の左右の余白（送り幅 − 字面の幅）の誤差の平均（em 比）。小さいほど字間が近い
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ import numpy as np
 
 from . import config
 from .ai.embedding import embed
-from .fonts import FontFace, has_glyph, list_faces, render_glyph
+from .fonts import FontFace, glyph_metrics, has_glyph, list_faces, render_glyph
+from .scripts import DIGIT, LATIN_LOWER, LATIN_UPPER, script_of
 from .pipeline import Project
 
 
@@ -29,10 +31,23 @@ class BenchResult:
     after_shape: float
     before_iou: float
     after_iou: float
+    before_sb_err: float = 0.0
+    after_sb_err: float = 0.0
 
     def line(self) -> str:
         return (f"{self.target:20s} 形状距離 {self.before_shape:.3f} → {self.after_shape:.3f}   "
-                f"重なり {self.before_iou:.3f} → {self.after_iou:.3f}")
+                f"重なり {self.before_iou:.3f} → {self.after_iou:.3f}   "
+                f"余白誤差 {self.before_sb_err:.3f} → {self.after_sb_err:.3f}")
+
+
+def sidebearing_error(target: FontFace, other: FontFace, chars: str) -> float:
+    errs = []
+    for c in chars:
+        if script_of(c) in (LATIN_UPPER, LATIN_LOWER, DIGIT):
+            ta, tw = glyph_metrics(target, c)
+            oa, ow = glyph_metrics(other, c)
+            errs.append(abs((ta - tw) - (oa - ow)))
+    return float(np.mean(errs)) if errs else 0.0
 
 
 def _iou(a: np.ndarray, b: np.ndarray) -> float:
@@ -60,4 +75,6 @@ def bench(target: FontFace, base: FontFace, chars: str = config.TEMPLATE_CHARS,
         generated = list_faces(out)[0]
         before = compare_fonts(target, base, chars)
         after = compare_fonts(target, generated, chars)
-    return BenchResult(target.family, before[0], after[0], before[1], after[1])
+        sb_before = sidebearing_error(target, base, chars)
+        sb_after = sidebearing_error(target, generated, chars)
+    return BenchResult(target.family, before[0], after[0], before[1], after[1], sb_before, sb_after)

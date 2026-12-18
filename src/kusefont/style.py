@@ -19,6 +19,7 @@ LIMITS = {
     "offset_x": (-0.06, 0.06),
     "offset_y": (-0.06, 0.06),
     "jitter": (0.0, 0.012),
+    "tracking": (-0.1, 0.2),
 }
 
 
@@ -32,6 +33,7 @@ class StyleParams:
     offset_x: float = 0.0        # 字面の位置ずれ（em 比、右が正）
     offset_y: float = 0.0        # 字面の位置ずれ（em 比、上が正 = フォント座標系）
     jitter: float = 0.0          # 輪郭の揺らぎ振幅（em 比）
+    tracking: float = 0.0        # 送り幅に足す量（em 比）。プロポーショナル字（英数字）だけに効く
 
     def clamped(self) -> "StyleParams":
         kw = {}
@@ -48,6 +50,7 @@ class StyleParams:
             weight_delta=self.weight_delta * s,
             width_scale=1 + (self.width_scale - 1) * s, size_scale=1 + (self.size_scale - 1) * s,
             offset_x=self.offset_x * s, offset_y=self.offset_y * s, jitter=self.jitter * s,
+            tracking=self.tracking * s,
         )
 
     def blend(self, other: "StyleParams", t: float) -> "StyleParams":
@@ -72,6 +75,8 @@ class StyleEstimate:
     used_chars: list[str] = field(default_factory=list)
     # 字種（scripts.SCRIPT_*）ごとのパラメータ。大きさ・横幅・位置だけが全体値と異なる
     per_script: dict[str, StyleParams] = field(default_factory=dict)
+    # 手本がフォントのときの「文字 → 左右の余白の合計（em 比）」。書いた英数字の字間をこれに合わせる
+    char_sidebearings: dict[str, float] = field(default_factory=dict)
 
     def params_for(self, ch: str | None) -> StyleParams:
         """その文字に適用する「字種レベル」のパラメータ（文字ごとの癖は含まない）。"""
@@ -83,6 +88,7 @@ class StyleEstimate:
         return {
             "global": self.global_params.to_dict(),
             "per_script": {s: p.to_dict() for s, p in self.per_script.items()},
+            "char_sidebearings": self.char_sidebearings,
             "per_char": {c: p.to_dict() for c, p in self.per_char.items()},
             "deltas": self.deltas,
             "used_chars": self.used_chars,
@@ -95,6 +101,7 @@ class StyleEstimate:
             {c: StyleParams.from_dict(p) for c, p in d.get("per_char", {}).items()},
             d.get("deltas", {}), d.get("used_chars", []),
             {s: StyleParams.from_dict(p) for s, p in d.get("per_script", {}).items()},
+            d.get("char_sidebearings", {}),
         )
 
 
@@ -116,8 +123,13 @@ def _delta_to_params(d: GlyphDelta, ref_sw: float, fallback: StyleParams) -> Sty
     ).clamped()
 
 
-def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace) -> StyleEstimate:
-    """書き手の字形とベースフォントの同じ字を比べて、全体と文字ごとの癖を推定する。"""
+def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
+                   sidebearings: dict[str, float] | None = None) -> StyleEstimate:
+    """書き手の字形とベースフォントの同じ字を比べて、全体と文字ごとの癖を推定する。
+
+    sidebearings（文字 → 左右の余白の合計, em 比）は手本がフォントのときだけ渡される。
+    あれば英数字の字間（tracking）も推定する。スキャンでは字間を測れないので 0 のまま。
+    """
     deltas: dict[str, GlyphDelta] = {}
     ref_sws: list[float] = []
     for ch, img in user_glyphs.items():
@@ -139,23 +151,63 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace) -> 
         slant_deg=robust_median([d.slant_deg for d in ds], 0.0),
         rise_deg=robust_median([d.rise_deg for d in ds], 0.0),
         weight_delta=(user_sw - ref_sw) / 2,
-        width_scale=robust_median([d.width_ratio for d in ds], 1.0),
-        size_scale=robust_median([d.size_ratio for d in ds], 1.0),
+        **_scales(ds, 1.0, 1.0),
         offset_x=robust_median([d.dx for d in ds], 0.0),
         offset_y=-robust_median([d.dy for d in ds], 0.0),
         jitter=_roughness_to_jitter(robust_median([d.roughness for d in ds], 0.0)),
     ).clamped()
 
     per_script = _estimate_per_script(deltas, g)
+    if sidebearings:
+        per_script = _estimate_tracking(per_script, g, sidebearings, base)
     per_char = {}
     for ch, d in deltas.items():
         fb = per_script.get(scripts.template_script(ch), g)
         # 線幅は 1 文字だけだと不安定なので、文字ごとの値は全体値に寄せておく
         per_char[ch] = replace(_delta_to_params(d, ref_sw, fb), weight_delta=g.weight_delta)
-    return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas), per_script)
+    return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas), per_script,
+                         dict(sidebearings or {}))
 
 
 MIN_CHARS_PER_SCRIPT = 3
+
+
+def _estimate_tracking(per_script: dict[str, StyleParams], g: StyleParams,
+                       sidebearings: dict[str, float], base: fonts.FontFace) -> dict[str, StyleParams]:
+    """プロポーショナル字の字間を字種ごとに推定する。
+
+    変形後の余白は「ベースの余白 × 横の倍率」になるので、手本の余白との差を tracking にする。
+    全角字（仮名・漢字）は送り幅を 1em のまま保つ方針なので推定しない。
+    """
+    groups: dict[str, list[float]] = {}
+    for ch, sb_target in sidebearings.items():
+        if not fonts.has_glyph(base, ch):
+            continue
+        adv, ink_w = fonts.glyph_metrics(base, ch)
+        if adv >= 0.98:  # 全角
+            continue
+        s = scripts.template_script(ch)
+        p = per_script.get(s, g)
+        predicted = (adv - ink_w) * p.width_scale * p.size_scale
+        groups.setdefault(s, []).append(sb_target - predicted)
+    out = dict(per_script)
+    for s, vals in groups.items():
+        if len(vals) >= MIN_CHARS_PER_SCRIPT:
+            out[s] = replace(out.get(s, g), tracking=robust_median(vals, 0.0)).clamped()
+    return out
+
+
+def _scales(ds: list[GlyphDelta], width_fb: float, size_fb: float) -> dict[str, float]:
+    """縦の倍率と横の倍率をそれぞれ独立に中央値で求め、size_scale / width_scale に直す。
+
+    字ごとの縦横比の比をそのまま集計すると、「い」のように高さだけ大きく違う字に
+    横幅の推定が引きずられるので、縦と横を別々に集計してから割る。
+    """
+    sy = robust_median([d.size_ratio for d in ds], float("nan"))
+    sx = robust_median([d.x_ratio for d in ds], float("nan"))
+    if not (np.isfinite(sx) and np.isfinite(sy)):
+        return {"width_scale": width_fb, "size_scale": size_fb}
+    return {"width_scale": sx / sy, "size_scale": sy}
 
 
 def _estimate_per_script(deltas: dict[str, GlyphDelta], g: StyleParams) -> dict[str, StyleParams]:
@@ -174,8 +226,7 @@ def _estimate_per_script(deltas: dict[str, GlyphDelta], g: StyleParams) -> dict[
             continue
         out[s] = replace(
             g,
-            width_scale=robust_median([d.width_ratio for d in ds], g.width_scale),
-            size_scale=robust_median([d.size_ratio for d in ds], g.size_scale),
+            **_scales(ds, g.width_scale, g.size_scale),
             offset_x=robust_median([d.dx for d in ds], g.offset_x),
             offset_y=-robust_median([d.dy for d in ds], -g.offset_y),
         ).clamped()

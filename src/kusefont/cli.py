@@ -92,6 +92,8 @@ def cmd_build(a) -> None:
     proj.family_name = a.name or proj.family_name
     proj.strength = a.strength
     proj.charset = a.charset
+    if a.spacing is not None:
+        proj.letter_spacing = a.spacing
     out = proj.build(a.out, _progress)
     proj.save()
     print(out)
@@ -176,6 +178,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--name")
     s.add_argument("--strength", type=float, default=1.0)
     s.add_argument("--charset", default="basic", help="basic / latin / kana / all / latin+kana / 任意の文字列")
+    s.add_argument("--spacing", type=float, help="字間を広げる量（em 比。例: 0.08）")
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("bench", help="手書き風フォントを正解にして精度を測る")

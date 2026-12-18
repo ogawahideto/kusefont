@@ -179,5 +179,47 @@ def test_handwriting_bench_regression(jp_face):
         pytest.skip("samples/handwriting に手書き風フォントがありません（scripts/get_fonts.ps1 で取得）")
     results = [bench(list_faces(f)[0], jp_face) for f in files]
     gains = [r.after_iou - r.before_iou for r in results]
-    # v0.2.5 時点（Noto Sans JP ベース）で平均 +0.10。これを大きく下回ったら退行
+    # v0.2.5 時点（Noto Sans JP ベース）で平均 +0.09。これを大きく下回ったら退行
     assert np.mean(gains) > 0.07
+    # 英数字の余白（字間）も手本に近づいていること（v0.2.5 時点で平均 0.038 → 0.018）
+    assert np.mean([r.after_sb_err for r in results]) < 0.7 * np.mean([r.before_sb_err for r in results])
+
+
+
+# --- 字間 ---------------------------------------------------------------------------
+def test_letter_spacing_widens_advances(jp_face, tmp_path):
+    from kusefont.fonts import FontFace, glyph_metrics
+    est = StyleEstimate(StyleParams())
+    a = build_font(jp_face, est, tmp_path / "a.ttf", "SpaceA", charset="あAB ")
+    b = build_font(jp_face, est, tmp_path / "b.ttf", "SpaceB", charset="あAB ", letter_spacing=0.1)
+    fa, fb = (FontFace(str(x), 0, n, "", True) for x, n in [(a, "SpaceA"), (b, "SpaceB")])
+    for ch in "あAB ":
+        assert glyph_metrics(fb, ch)[0] - glyph_metrics(fa, ch)[0] == pytest.approx(0.1, abs=0.002)
+    # 全角は送り幅以外（字面の幅）は変わらない
+    assert glyph_metrics(fb, "あ")[1] == pytest.approx(glyph_metrics(fa, "あ")[1], abs=0.002)
+
+
+def test_font_input_spacing_matches_itself(jp_face):
+    """同じフォントを手本にしたら、字間（余白）の誤差はほぼゼロのまま。"""
+    from kusefont.evaluate import bench
+    r = bench(jp_face, jp_face, chars="ABCDEFGHabcdefgh0123")
+    assert r.after_sb_err < 0.005
+
+
+
+@pytest.mark.parametrize("delta", [0.007, -0.005])
+def test_weight_offset_keeps_fill(jp_face, delta):
+    """太さを変えても、交差する画（「き」の横画など）の塗りが抜けない。"""
+    import pathops
+    from kusefont.fonts import open_font
+    from kusefont.transform import GlyphFrame, transform_path
+    f = open_font(jp_face.path, jp_face.index)
+    gs = f.getGlyphSet()
+    for ch in "きせ東":
+        src = pathops.Path()
+        gs[f.getBestCmap()[ord(ch)]].draw(src.getPen(glyphSet=gs))
+        out = transform_path(src, StyleParams(weight_delta=delta), GlyphFrame(1000, 1000, 380))
+        n_src = len(list(src.contours))
+        # 塗りが抜けると内側に余計な輪郭（穴）が増える
+        assert len(list(out.contours)) <= n_src + (0 if delta > 0 else 2), ch
+        assert (abs(out.area) > abs(src.area)) == (delta > 0), ch

@@ -11,6 +11,7 @@ import math
 import zlib
 from dataclasses import dataclass
 
+import numpy as np
 import pathops
 from fontTools.misc.transform import Transform
 from fontTools.pens.filterPen import FilterPen
@@ -26,6 +27,7 @@ class GlyphFrame:
     upm: int
     advance: int
     center_y: float  # 字面の垂直中心（typoAscender と typoDescender の中点）
+    letter_spacing: float = 0.0  # ユーザー指定の字間（em 比）。全グリフの送り幅に足す
 
 
 class DisplacePen(FilterPen):
@@ -67,6 +69,9 @@ def _offset(path: pathops.Path, delta: float) -> pathops.Path:
     stroke = pathops.Path(path)
     stroke.stroke(abs(delta) * 2, pathops.LineCap.ROUND_CAP, pathops.LineJoin.ROUND_JOIN, 4)
     stroke.convertConicsToQuads()
+    # ストローク輪郭は線が交差する所で自己交差するので、先に整理しないと
+    # 「き」の横画のように合成後に塗りが抜ける（tests/test_pipeline.py の回帰テスト参照）
+    stroke.simplify(fix_winding=True)
     op = pathops.PathOp.UNION if delta > 0 else pathops.PathOp.DIFFERENCE
     return pathops.op(path, stroke, op, fix_winding=True)
 
@@ -109,7 +114,46 @@ def transform_path(src: pathops.Path, params: StyleParams, frame: GlyphFrame,
 
 
 def new_advance(params: StyleParams, frame: GlyphFrame) -> int:
-    """全角（advance == UPM）は送り幅を保つ。プロポーショナル字は横幅に追従させる。"""
+    """全角（advance == UPM）は送り幅を保つ。プロポーショナル字は横幅に追従させ、字間を足す。
+
+    frame.letter_spacing（ユーザー指定の字間）は全角・プロポーショナルの両方に足す。
+    """
+    extra = frame.letter_spacing * frame.upm
     if frame.advance >= frame.upm * 0.98:
-        return frame.advance
-    return max(0, int(round(frame.advance * params.width_scale * params.size_scale)))
+        return max(0, int(round(frame.advance + extra)))
+    adv = frame.advance * params.width_scale * params.size_scale + params.tracking * frame.upm + extra
+    return max(0, int(round(adv)))
+
+
+def is_proportional(frame: GlyphFrame) -> bool:
+    return frame.advance < frame.upm * 0.98
+
+
+def place_proportional(path: pathops.Path, src_bounds: tuple[float, float, float, float],
+                       params: StyleParams, frame: GlyphFrame, target_sb: float | None = None,
+                       target_weight: float = 0.0) -> tuple[pathops.Path, int]:
+    """変形後の字面の左右に余白を付け直し、(位置を直したパス, 送り幅) を返す。
+
+    余白の合計 = ベースの余白 × 横の倍率 + tracking
+      target_sb（手本フォントでのこの字の余白, em 比）があれば target_weight の比率でそちらに寄せる。
+    左右の配分はベースの比率を保ち、字面の位置ずれの癖（offset_x）は左右の差として残す。
+    最後にユーザー指定の字間（letter_spacing）を左右に半分ずつ足す。
+    文字ごとの癖で横幅が変わっても、字面と送り幅が食い違わない。
+    """
+    upm = frame.upm
+    k = params.width_scale * params.size_scale
+    lsb_b = src_bounds[0]
+    rsb_b = frame.advance - src_bounds[2]
+    sb_base = lsb_b + rsb_b  # 'j' のように字面がはみ出す字では 0 や負になりうる
+    sb = sb_base * k + params.tracking * upm
+    if target_sb is not None and target_weight > 0:
+        sb += target_weight * (target_sb * upm - sb)
+    # 左右の配分。余白がほぼ無い字は比率が発散するので半々にする
+    share = float(np.clip(lsb_b / sb_base, -1.0, 2.0)) if abs(sb_base) > upm * 0.01 else 0.5
+    extra = frame.letter_spacing * upm
+    lsb = sb * share + params.offset_x * upm + extra / 2
+    rsb = sb * (1 - share) - params.offset_x * upm + extra / 2
+    x0, _, x1, _ = path.bounds
+    moved = pathops.Path()
+    path.draw(TransformPen(moved.getPen(), Transform().translate(lsb - x0, 0)))
+    return moved, max(0, int(round(lsb + (x1 - x0) + rsb)))

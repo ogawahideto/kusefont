@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from . import config
 from .fonts import FontFace, open_font
 from .style import StyleEstimate, StyleParams
-from .transform import GlyphFrame, new_advance, transform_path
+from .transform import GlyphFrame, is_proportional, new_advance, place_proportional, transform_path
 
 ProgressFn = Callable[[int, int], None]
 
@@ -44,6 +45,7 @@ def build_font(
     strength: float = 1.0,
     per_char_blend: float = 0.5,
     progress: ProgressFn | None = None,
+    letter_spacing: float = 0.0,
 ) -> Path:
     src = open_font(base.path, base.index)
     _check_family_name(base.family, family_name)
@@ -67,22 +69,37 @@ def build_font(
     glyphs, metrics = {}, {}
     for i, name in enumerate(names):
         adv = hmtx[name][0] if name in hmtx.metrics else upm
-        frame = GlyphFrame(upm, adv, center_y)
+        frame = GlyphFrame(upm, adv, center_y, letter_spacing if name != ".notdef" else 0.0)
         ch = rev.get(name)
         # 全体の癖 → 字種ごとの癖（大きさ・横幅・位置）→ 書いた字ならその字の癖を混ぜる
         params = estimate.params_for(ch).scaled(strength)
         if ch in estimate.per_char and per_char_blend > 0:
-            params = params.blend(estimate.per_char[ch].scaled(strength), per_char_blend)
+            # 字間は字種単位の値なので、文字ごとの癖と混ぜて薄めない
+            mixed = params.blend(estimate.per_char[ch].scaled(strength), per_char_blend)
+            params = replace(mixed, tracking=params.tracking)
 
         path = pathops.Path()
         glyphset[name].draw(path.getPen(glyphSet=glyphset))
-        if name != ".notdef" and len(path) > 0:
+        if name == ".notdef":
+            advance = adv
+        elif len(path) > 0:
+            src_bounds = path.bounds
             path = transform_path(path, params, frame, name)
+            if is_proportional(frame):
+                # 英数字は変形後の実際の字面に合わせて左右の余白を置き直す
+                path, advance = place_proportional(
+                    path, src_bounds, params, frame,
+                    target_sb=estimate.char_sidebearings.get(ch),
+                    target_weight=strength * per_char_blend)
+            else:
+                advance = new_advance(params, frame)
+        else:
+            advance = new_advance(params, frame)  # スペースなど字面の無い字
 
         ttpen = TTGlyphPen(None)
         path.draw(Cu2QuPen(ttpen, max_err=1.0, reverse_direction=False))
         glyphs[name] = ttpen.glyph()
-        metrics[name] = new_advance(params if name != ".notdef" else StyleParams(), frame)
+        metrics[name] = advance
         if progress and (i % 50 == 0 or i == len(names) - 1):
             progress(i + 1, len(names))
 

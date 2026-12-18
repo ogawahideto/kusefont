@@ -29,6 +29,9 @@ class Project:
     strength: float = 1.0
     per_char_blend: float = 0.5
     charset: str = "basic"
+    letter_spacing: float = 0.0  # ユーザー指定の字間（em 比）。全グリフに足す
+    # 手本がフォントのときだけ記録する「文字 → 左右の余白の合計（em 比）」。英数字の字間推定に使う
+    sidebearings: dict[str, float] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
     # --- 保存・読み込み -----------------------------------------------------
@@ -45,6 +48,8 @@ class Project:
             "strength": self.strength,
             "per_char_blend": self.per_char_blend,
             "charset": self.charset,
+            "letter_spacing": self.letter_spacing,
+            "sidebearings": self.sidebearings,
         })
 
     @staticmethod
@@ -58,6 +63,8 @@ class Project:
         p.strength = d.get("strength", p.strength)
         p.per_char_blend = d.get("per_char_blend", p.per_char_blend)
         p.charset = d.get("charset", p.charset)
+        p.letter_spacing = d.get("letter_spacing", 0.0)
+        p.sidebearings = d.get("sidebearings", {})
         for f in sorted((root / "glyphs").glob("U+*.png")):
             ch = chr(int(f.stem[2:], 16))
             img = imread(f, 0)
@@ -77,12 +84,14 @@ class Project:
         記入枠と同じ座標系で描画するので、以降の解析はスキャンと同じ流れで使える。
         測るのは傾きや太さなどの数値だけで、手本フォントのアウトライン自体は出力に入らない。
         """
-        from .fonts import has_glyph, render_glyph
+        from .fonts import glyph_metrics, has_glyph, render_glyph
 
         n = 0
         for ch in chars:
             if has_glyph(face, ch):
                 self.glyphs[ch] = render_glyph(face, ch, config.GLYPH_PX)
+                adv, ink_w = glyph_metrics(face, ch)
+                self.sidebearings[ch] = adv - ink_w
                 n += 1
         self.warnings = []
         return n
@@ -95,11 +104,12 @@ class Project:
             raise ValueError("ベースフォントが選ばれていません。")
         if not self.glyphs:
             raise ValueError("字形がありません。先にスキャン画像を取り込んでください。")
-        self.estimate = estimate_style(self.glyphs, self.base)
+        sb = {c: v for c, v in self.sidebearings.items() if c in self.glyphs}
+        self.estimate = estimate_style(self.glyphs, self.base, sb or None)
         return self.estimate
 
     def build(self, out_path: str | Path, progress=None) -> Path:
         if self.base is None or self.estimate is None:
             raise ValueError("先に解析を実行してください。")
         return build_font(self.base, self.estimate, out_path, self.family_name, self.charset,
-                          self.strength, self.per_char_blend, progress)
+                          self.strength, self.per_char_blend, progress, self.letter_spacing)

@@ -39,6 +39,7 @@ PARAM_LABELS = {
     "offset_x": "位置ずれ 横",
     "offset_y": "位置ずれ 縦",
     "jitter": "揺らぎ",
+    "tracking": "字間 英数字（em 比）",
 }
 
 
@@ -357,6 +358,12 @@ class MainWindow(QMainWindow):
         left.addRow("癖の強さ（%）", self.strength)
         self.blend = self._slider(0, 100, 50)
         left.addRow("文字ごとの癖（%）", self.blend)
+        self.spacing = QDoubleSpinBox()
+        self.spacing.setRange(-0.05, 0.3)
+        self.spacing.setDecimals(3)
+        self.spacing.setSingleStep(0.01)
+        self.spacing.setToolTip("すべての字の送り幅に足す量。スキャンからは字間を測れないので、ここで好みに合わせる")
+        left.addRow("字間を広げる（em 比）", self.spacing)
         self.charset = QComboBox()
         self.charset.addItems(["basic", "latin", "kana", "latin+kana", "all"])
         left.addRow("収録する文字", self.charset)
@@ -399,6 +406,7 @@ class MainWindow(QMainWindow):
             box.blockSignals(False)
         self.strength.setValue(int(self.project.strength * 100))
         self.blend.setValue(int(self.project.per_char_blend * 100))
+        self.spacing.setValue(self.project.letter_spacing)
         self.family.setText(self.project.family_name)
         i = self.charset.findText(self.project.charset)
         if i >= 0:
@@ -413,6 +421,7 @@ class MainWindow(QMainWindow):
     def _sync_settings(self):
         self.project.strength = self.strength.value() / 100
         self.project.per_char_blend = self.blend.value() / 100
+        self.project.letter_spacing = self.spacing.value()
         self.project.charset = self.charset.currentText()
         self.project.family_name = self.family.text().strip() or "MyHand"
 

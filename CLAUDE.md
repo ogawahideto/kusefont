@@ -38,7 +38,7 @@ Python は 3.11〜3.13（推奨 3.12）。
 - **手書き風フォントでのベンチマーク**：`kusefont bench samples\handwriting\*.ttf --base fonts\NotoSansJP-VF.ttf`
   手書き風の OFL フォント（Klee One・よもぎ・はちまるポップ・Zen Kurenaido、`get_fonts.ps1` で取得）を正解にして、
   癖の転写で手本にどれだけ近づくか（形状距離・重なり率）を測る。変形の改善はこの数値で評価する。
-  現状（Noto Sans JP ベース）: 重なり率の平均改善 +0.102。`tests` にも退行チェックがある（samples/handwriting があるときだけ実行）。
+  現状（Noto Sans JP ベース）: 重なり率の平均改善 +0.092、英数字の余白誤差 0.038 → 0.018 em。`tests` にも退行チェックがある（samples/handwriting があるときだけ実行）。
 - 紙に書かなくても検証できるよう、新しい特徴量を足すときは `simulate.FakeHand` にも対応するパラメータを足し、往復テストを書く。
 - GUI の重い処理は `MainWindow.run_bg()` 経由で別スレッドに逃がす。GUI スレッドで解析・フォント生成をしない。
 - コードのコメント・UI 文言・ドキュメントは日本語（自然な現代日本語）。識別子は英語。

@@ -127,3 +127,23 @@ def render_glyph(face: FontFace, ch: str, px: int = config.GLYPH_PX) -> np.ndarr
     draw.text((px / 2, px * config.BASELINE_RATIO), ch, fill=255, font=font, anchor="ms")
     # アンチエイリアスの縁を残すと線幅が太く測られるので、スキャン側と同じく二値化する
     return np.where(np.asarray(img) >= 128, 255, 0).astype(np.uint8)
+
+
+@lru_cache(maxsize=4096)
+def glyph_metrics(face: FontFace, ch: str) -> tuple[float, float]:
+    """(送り幅, 字面の幅) を em 比で返す。字面が空（スペース等）なら幅 0。"""
+    from fontTools.pens.boundsPen import BoundsPen
+
+    f = _ttfont(face.path, face.index)
+    name = f.getBestCmap()[ord(ch)]
+    upm = f["head"].unitsPerEm
+    gs = f.getGlyphSet()
+    bp = BoundsPen(gs)
+    gs[name].draw(bp)
+    ink = 0.0 if bp.bounds is None else (bp.bounds[2] - bp.bounds[0]) / upm
+    return f["hmtx"][name][0] / upm, ink
+
+
+@lru_cache(maxsize=16)
+def _ttfont(path: str, index: int) -> TTFont:
+    return open_font(path, index)
