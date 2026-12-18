@@ -74,8 +74,16 @@ def cmd_import_font(a) -> None:
 
 def cmd_match(a) -> None:
     proj = _project(a.project)
-    for r in proj.suggest_bases(a.fonts, a.top):
-        print(f"{r.score:6.2f}  {r.face.label:40s} {r.face.path}#{r.face.index}")
+    def prog(i, n):
+        print(f"\r  候補 {i}/{n} に癖を適用して比較中", end="", flush=True)
+        if i == n:
+            print()
+
+    results = proj.suggest_bases(a.fonts, quick=a.quick, progress=None if a.quick else prog)
+    print("変形後  静的   フォント")
+    for r in results[:a.top]:
+        synth = f"{r.synth_score:6.3f}" if r.synth_score is not None else "     -"
+        print(f"{synth} {r.score:6.2f}  {r.face.label:40s} {Path(r.face.path).name}")
 
 
 def cmd_analyze(a) -> None:
@@ -100,22 +108,45 @@ def cmd_build(a) -> None:
 
 
 def cmd_bench(a) -> None:
-    """手書き風フォントを正解にして、癖の転写でどれだけ近づくかを測る。"""
-    from .evaluate import bench
+    """手書き風フォントを正解にして、癖の転写でどれだけ近づくかを測る。
 
-    base = _face(a.base, a.index)
+    --base を指定すればそのフォントで、--pool を指定すれば候補一式から自動で選んだベースで測る。
+    --pool では手本と同じファミリーを候補から除く（自分自身を選んでしまうため）。
+    """
+    from .evaluate import bench
+    from .fonts import discover_fonts, suits_japanese
+    from .matching import choose_base
+
+    if not a.base and not a.pool:
+        sys.exit("--base か --pool のどちらかを指定してください。")
+    fixed = _face(a.base, a.index) if a.base else None
+    pool = [f for f in discover_fonts(a.pool) if suits_japanese(f)] if a.pool else []
     results = []
     for f in a.targets:
         faces = list_faces(f)
         if not faces:
             print(f"スキップ（開けません）: {f}")
             continue
-        r = bench(faces[0], base, strength=a.strength, per_char_blend=a.blend)
+        target = faces[0]
+        base = fixed
+        if base is None:
+            key = _norm(target.family)
+            cands = [c for c in pool if key not in _norm(c.family) and _norm(c.family) not in key]
+            proj = Project(Path("."))
+            proj.import_font(target)
+            base = choose_base(proj.glyphs, cands, proj.sidebearings)[0].face
+            print(f"[{target.family}] 自動選定したベース: {base.label}")
+        r = bench(target, base, strength=a.strength, per_char_blend=a.blend)
         results.append(r)
         print(r.line())
     if results:
         gain = np.mean([r.after_iou - r.before_iou for r in results])
-        print(f"平均: 重なりの改善 {gain:+.3f}")
+        after = np.mean([r.after_iou for r in results])
+        print(f"平均: 重なり（変形後） {after:.3f}  改善 {gain:+.3f}")
+
+
+def _norm(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum()).replace("knsw", "")
 
 
 def cmd_strokes(a) -> None:
@@ -187,6 +218,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("project")
     s.add_argument("--fonts", nargs="+", default=["fonts"])
     s.add_argument("--top", type=int, default=5)
+    s.add_argument("--quick", action="store_true", help="静的特徴だけで並べる（速いが精度は落ちる）")
     s.set_defaults(func=cmd_match)
 
     s = sub.add_parser("analyze", help="ベースフォントを決めて癖を推定")
@@ -206,7 +238,8 @@ def main(argv: list[str] | None = None) -> None:
 
     s = sub.add_parser("bench", help="手書き風フォントを正解にして精度を測る")
     s.add_argument("targets", nargs="+", help="手本にする手書き風フォント")
-    s.add_argument("--base", required=True)
+    s.add_argument("--base", help="ベースを固定する場合のフォント")
+    s.add_argument("--pool", nargs="+", help="ベースを自動選定する場合の候補フォルダ（例: fonts）")
     s.add_argument("--index", type=int, default=0)
     s.add_argument("--strength", type=float, default=1.0)
     s.add_argument("--blend", type=float, default=0.5)

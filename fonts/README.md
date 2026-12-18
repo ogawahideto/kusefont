@@ -2,16 +2,26 @@
 
 ベースフォント候補を置くフォルダです（中身は Git 管理外）。
 
-`scripts\get_fonts.ps1` を実行すると、以下の OFL フォントを Google Fonts のリポジトリから取得します。
-取得に失敗した場合は https://fonts.google.com から手動でダウンロードしてここに置いてください。
+`scripts\get_fonts.ps1` を実行すると、性格の違う OFL フォントを一式取得します。
+アプリは書き手のサンプルに合わせて、この中から自動でベースを選びます（「3. ベース選び・解析」→「近いフォントを探す」）。
 
-| フォント | 特徴 |
-|---|---|
-| Noto Sans JP | 標準的なゴシック体 |
-| Zen Maru Gothic | 丸ゴシック。筆圧の弱い手書きと相性が良い |
-| BIZ UDGothic | UD ゴシック |
-| Klee One | 硬筆の教科書体風。手書きに近い |
-| Yomogi | 手書き風 |
+| 系統 | フォント | 備考 |
+|---|---|---|
+| ゴシック | Noto Sans JP | 可変フォント。Thin〜Black の各ウェイトを別候補として扱う |
+| ゴシック | Zen Kaku Gothic New | Light / Regular / Medium / Bold。手書き風の手本で選ばれることが多かった |
+| ゴシック | BIZ UDゴシック | Regular / Bold |
+| 丸ゴシック | Zen Maru Gothic | Light / Regular / Medium / Bold |
+| 丸ゴシック | 小杉丸ゴシック | Regular |
+| 明朝 | Noto Serif JP | 可変フォント |
+| 明朝 | BIZ UD明朝 | Regular / Bold |
+| 明朝 | しっぽり明朝 | Regular〜Bold |
+| 教科書体 | Klee One | Regular / SemiBold |
 
-**注意**：ここに置けるのは改変・再配布が許可されたフォント（SIL OFL など）だけです。
-アプリはライセンス表記を自動判定し、判定できないフォントは候補から外します。
+すべて JIS 第 1 水準の漢字を 100% 収録しています。
+
+**置けるのは改変・再配布が許可されたフォント（SIL OFL など）だけです。**
+アプリはフォント内のライセンス表記か、同じフォルダの OFL.txt / LICENSE で判定し、判定できないものは候補から外します。
+自分で追加するときも、ライセンス文をフォントと同じフォルダに置いてください。
+
+手書き風フォント（よもぎ・はちまるポップ等）は `samples\handwriting\` に置きます。
+ここ（fonts\）に置くと、ベンチマークで手本と同じフォントをベースに選んでしまうためです。

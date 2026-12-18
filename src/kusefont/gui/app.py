@@ -10,15 +10,16 @@
 from __future__ import annotations
 
 import sys
+import threading
 import tempfile
 from dataclasses import fields
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+    QApplication, QCheckBox, QHeaderView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSlider, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
     QWidget,
@@ -75,7 +76,16 @@ def default_font_dirs() -> list[Path]:
 
 
 # --- バックグラウンド実行 -----------------------------------------------------
+# 重い処理は Python 標準のスレッドで動かし、結果と進捗は Qt のシグナルで GUI スレッドに返す。
+# QThread 上で OpenCV / Pillow(FreeType) / skimage を動かすと、ウィンドウ表示中に
+# 実行のたびに違う場所でセグメンテーション違反が起きた（PySide6 6.12 + Python 3.13 で再現）。
+# 同じ処理を threading.Thread で動かすと再現しないので、こちらに統一している。
+WORKER_STACK_BYTES = 64 * 1024 * 1024  # Windows の既定（1MB）では足りない処理があるため
+
+
 class Worker(QObject):
+    """GUI スレッドに置くシグナルの中継役。emit は作業スレッドから呼ばれる（自動でキュー接続になる）。"""
+
     finished = Signal(object)
     failed = Signal(str)
     progress = Signal(int, int)
@@ -97,7 +107,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("KuseFont — 手書きの癖からフォントを作る")
         self.resize(980, 720)
         self.project = Project(app_data_dir() / "projects" / "default")
-        self._threads: list[tuple[QThread, Worker]] = []
+        self._threads: list[Worker] = []  # 実行中の処理
         self._preview_count = 0
 
         tabs = QTabWidget()
@@ -118,14 +128,12 @@ class MainWindow(QMainWindow):
     # --- 共通 -------------------------------------------------------------------
     def run_bg(self, fn, *args, on_done=None, busy="処理中…", with_progress=False, **kwargs):
         """fn を別スレッドで実行する。with_progress=True なら fn に progress=(i, n) コールバックを渡す。"""
-        thread, worker = QThread(self), Worker(fn, *args, **kwargs)
+        worker = Worker(fn, *args, **kwargs)
         if with_progress:
             worker.kwargs["progress"] = worker.progress.emit
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
 
         def cleanup():
-            thread.quit()
+            self._threads.remove(worker)
             self.progress.hide()
             self.statusBar().clearMessage()
 
@@ -141,12 +149,16 @@ class MainWindow(QMainWindow):
         worker.finished.connect(ok)
         worker.failed.connect(ng)
         worker.progress.connect(lambda i, n: (self.progress.setMaximum(n), self.progress.setValue(i)))
-        thread.finished.connect(lambda: self._threads.remove((thread, worker)))
-        self._threads.append((thread, worker))
+        self._threads.append(worker)
         self.statusBar().showMessage(busy)
         self.progress.setRange(0, 0)
         self.progress.show()
-        thread.start()
+        old = threading.stack_size()
+        threading.stack_size(WORKER_STACK_BYTES)
+        try:
+            threading.Thread(target=worker.run, daemon=True, name="kusefont-worker").start()
+        finally:
+            threading.stack_size(old)
         return worker
 
     # --- 1. 記入シート ------------------------------------------------------------
@@ -287,7 +299,8 @@ class MainWindow(QMainWindow):
         b.clicked.connect(lambda: (d := QFileDialog.getExistingDirectory(self, "フォントフォルダ")) and self.font_dir.setText(d))
         row.addWidget(b)
         v.addLayout(row)
-        v.addWidget(QLabel("OFL などのオープンライセンスのフォントだけが候補になります（例: Noto Sans JP, Zen Maru Gothic, BIZ UDGothic）。"))
+        v.addWidget(QLabel("フォルダ内の OFL などオープンライセンスのフォントすべてに、あなたの癖を実際に適用して比べ、\n"
+                           "変形後にあなたの字に一番近くなるものを選びます（scripts\\get_fonts.ps1 で候補一式を取得できます）。"))
 
         row = QHBoxLayout()
         b = QPushButton("近いフォントを探す")
@@ -300,8 +313,12 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
 
         self.match_table = QTableWidget(0, 3)
-        self.match_table.setHorizontalHeaderLabels(["距離（小さいほど近い）", "フォント", "ファイル"])
-        self.match_table.horizontalHeader().setStretchLastSection(True)
+        self.match_table.setHorizontalHeaderLabels(["近さ（小さいほど近い）", "フォント", "ファイル"])
+        hh = self.match_table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.match_table.setToolTip("各候補に実際に癖を適用して、あなたの字にどれだけ近づくかで並べています")
         self.match_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.match_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.match_table.itemSelectionChanged.connect(self._match_selected)
@@ -331,12 +348,16 @@ class MainWindow(QMainWindow):
             self._matches = results
             self.match_table.setRowCount(len(results))
             for i, r in enumerate(results):
-                for j, text in enumerate([f"{r.score:.2f}", r.face.label, f"{r.face.path}#{r.face.index}"]):
+                score = r.synth_score if r.synth_score is not None else r.score
+                for j, text in enumerate([f"{score:.3f}", r.face.label, Path(r.face.path).name]):
                     self.match_table.setItem(i, j, QTableWidgetItem(text))
             if not results:
                 QMessageBox.information(self, "KuseFont", "候補が見つかりませんでした。フォントフォルダに OFL フォントを置いてください。")
+                return
+            self.match_table.selectRow(0)  # 一番近いものを選んでおく（変えたければ別の行を選ぶ）
 
-        self.run_bg(self.project.suggest_bases, [self.font_dir.text()], busy="候補フォントと比較中…", on_done=done)
+        self.run_bg(self.project.suggest_bases, [self.font_dir.text()], on_done=done, with_progress=True,
+                    busy="各候補に癖を適用して比べています（候補 30 個で 30 秒前後）…")
 
     def _match_selected(self):
         rows = {i.row() for i in self.match_table.selectedItems()}

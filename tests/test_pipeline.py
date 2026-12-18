@@ -299,3 +299,37 @@ def test_stroke_stats_and_sheet(jp_face):
     assert set(est.stroke_stats) == {"user", "base"}
     sheet = overlay_sheet(glyphs, "永人小", cols=3)
     assert sheet.ndim == 3 and sheet.shape[1] > 0
+
+
+
+# --- ベースフォントの選定・可変フォント ------------------------------------------------------
+def test_choose_base_prefers_matching_weight(jp_face):
+    """Bold で書いた手本には、Regular より Bold のベースが選ばれる（同じファミリーの TTC があるとき）。"""
+    from pathlib import Path
+    from kusefont.fonts import list_faces
+    from kusefont.matching import choose_base
+    bold_path = Path(jp_face.path).with_name(Path(jp_face.path).name.replace("Regular", "Bold"))
+    if not bold_path.exists() or bold_path == Path(jp_face.path):
+        pytest.skip("同じファミリーの Bold がありません")
+    bold = list_faces(bold_path)[jp_face.index]
+    glyphs = {c: render_glyph(bold, c) for c in "あいうかきく東京国永ABCabc012"}
+    ranked = choose_base(glyphs, [jp_face, bold])
+    assert ranked[0].face == bold
+    assert all(r.synth_score is not None for r in ranked)
+
+
+def test_variable_font_instances(tmp_path):
+    """可変フォントの名前付きインスタンスを別々の候補として扱い、そこからフォントを作れる。"""
+    from pathlib import Path
+    from kusefont.fonts import glyph_metrics, list_faces
+    vf = Path("/usr/share/fonts/truetype/google-fonts/Lora-Variable.ttf")
+    if not vf.exists():
+        pytest.skip("テスト用の可変フォントがありません")
+    faces = list_faces(vf)
+    assert len(faces) >= 2 and all(f.variation for f in faces)
+    widths = [measure(render_glyph(f, "H")).stroke_width for f in faces]
+    assert widths == sorted(widths) and widths[-1] > widths[0]  # ウェイト順に太くなる
+    out = build_font(faces[-1], StyleEstimate(StyleParams()), tmp_path / "v.ttf", "VarTest", charset="latin")
+    built = list_faces(out)[0]
+    assert measure(render_glyph(built, "H")).stroke_width == pytest.approx(widths[-1], abs=0.01)
+    assert glyph_metrics(built, "H")[0] == pytest.approx(glyph_metrics(faces[-1], "H")[0], abs=0.002)

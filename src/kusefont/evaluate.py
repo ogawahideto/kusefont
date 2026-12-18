@@ -84,7 +84,7 @@ def compare_fonts(target: FontFace, other: FontFace, chars: str) -> tuple[float,
 def bench(target: FontFace, base: FontFace, chars: str = config.TEMPLATE_CHARS,
           strength: float = 1.0, per_char_blend: float = 0.5) -> BenchResult:
     chars = "".join(c for c in chars if has_glyph(target, c) and has_glyph(base, c))
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         proj = Project(Path(d) / "proj", family_name="KuseBench", charset=chars,
                       strength=strength, per_char_blend=per_char_blend)
         proj.import_font(target, chars)

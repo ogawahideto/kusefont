@@ -13,7 +13,7 @@ from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from . import config
-from .fonts import FontFace, open_font
+from .fonts import FontFace, open_face
 from .style import StyleEstimate, StyleParams
 from .transform import GlyphFrame, is_proportional, new_advance, place_proportional, transform_path
 
@@ -47,7 +47,7 @@ def build_font(
     progress: ProgressFn | None = None,
     letter_spacing: float = 0.0,
 ) -> Path:
-    src = open_font(base.path, base.index)
+    src = open_face(base)
     _check_family_name(base.family, family_name)
 
     upm = src["head"].unitsPerEm
@@ -61,6 +61,9 @@ def build_font(
     # 角を丸める半径の上限：太さ調整後の線の半幅の 45%（それ以上は細い線が消える）
     sw = estimate.base_stroke_width or 0.08
     max_round = max(0.0, 0.45 * (sw / 2 + estimate.global_params.weight_delta * strength))
+
+    from . import transform as _transform
+    _transform.OFFSET_FAILURES.clear()
 
     chars = resolve_charset(charset)
     codepoints = sorted(cmap) if not chars else sorted({ord(c) for c in chars if ord(c) in cmap})

@@ -14,7 +14,7 @@ import numpy as np
 
 from . import config, matching, scan
 from .builder import build_font
-from .fonts import FontFace, discover_fonts
+from .fonts import FontFace, discover_fonts, suits_japanese
 from .io_utils import imread, imwrite, read_json, write_json
 from .style import StyleEstimate, estimate_style
 
@@ -96,8 +96,18 @@ class Project:
         self.warnings = []
         return n
 
-    def suggest_bases(self, font_dirs: list[str | Path], top_k: int = 5) -> list[matching.MatchResult]:
-        return matching.rank_fonts(self.glyphs, discover_fonts(font_dirs), top_k)
+    def suggest_bases(self, font_dirs: list[str | Path], quick: bool = False,
+                      progress=None) -> list[matching.MatchResult]:
+        """フォントフォルダの OFL フォントから、書き手に合うベースを近い順に返す。
+
+        quick=False（既定）なら全候補に実際に癖を適用して比べる（候補 30 個で 30 秒前後）。
+        quick=True なら静的特徴だけで並べる（数秒。精度は落ちる）。
+        """
+        candidates = [f for f in discover_fonts(font_dirs) if suits_japanese(f)]
+        if quick:
+            return matching.rank_fonts(self.glyphs, candidates, top_k=len(candidates))
+        sb = {c: v for c, v in self.sidebearings.items() if c in self.glyphs} or None
+        return matching.choose_base(self.glyphs, candidates, sb, progress=progress)
 
     def analyze(self) -> StyleEstimate:
         if self.base is None:
@@ -111,5 +121,10 @@ class Project:
     def build(self, out_path: str | Path, progress=None) -> Path:
         if self.base is None or self.estimate is None:
             raise ValueError("先に解析を実行してください。")
-        return build_font(self.base, self.estimate, out_path, self.family_name, self.charset,
-                          self.strength, self.per_char_blend, progress, self.letter_spacing)
+        from . import transform
+
+        out = build_font(self.base, self.estimate, out_path, self.family_name, self.charset,
+                         self.strength, self.per_char_blend, progress, self.letter_spacing)
+        n_fail = len(transform.OFFSET_FAILURES)
+        self.warnings = [f"{n_fail} 箇所で輪郭の加工に失敗し、元の形のまま残しました"] if n_fail else []
+        return out

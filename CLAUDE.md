@@ -43,6 +43,8 @@ Python は 3.11〜3.13（推奨 3.12）。
   色分けシートを出し、目で確認する（はねのある字：永小水手子心力九刀己）。数値だけでは誤りに気づきにくい。
 - 紙に書かなくても検証できるよう、新しい特徴量を足すときは `simulate.FakeHand` にも対応するパラメータを足し、往復テストを書く。
 - GUI の重い処理は `MainWindow.run_bg()` 経由で別スレッドに逃がす。GUI スレッドで解析・フォント生成をしない。
+  **QThread は使わない**（OpenCV / Pillow / skimage を QThread 上で動かすとウィンドウ表示中にセグフォルトした）。
+  run_bg は threading.Thread で実行し、結果と進捗を Qt のシグナルで返す。
 - コードのコメント・UI 文言・ドキュメントは日本語（自然な現代日本語）。識別子は英語。
 
 ## Windows 特有の落とし穴（必ず守る）
@@ -54,6 +56,15 @@ Python は 3.11〜3.13（推奨 3.12）。
 5. パスは `pathlib.Path` で扱い、`/` 連結や `os.sep` 前提のコードを書かない。
 6. ユーザーデータは `io_utils.app_data_dir()`（`%LOCALAPPDATA%\KuseFont`）に置く。Program Files 以下には書き込まない。
 7. フォントのインストールは `winfont.install_user_font`（ユーザー単位・管理者権限不要）。
+
+## ベースフォント
+
+- ベースは固定しない。`fonts\` の候補（`scripts\get_fonts.ps1` で取得）から、書き手のサンプルに合わせて自動で選ぶ
+  （`matching.choose_base`：全候補に実際に癖を適用して比べる）。Noto は候補の 1 つにすぎない。
+- 精度を測るときは `kusefont bench samples\handwriting\*.ttf --pool fonts`（自動選定）と `--base <font>`（固定）を使い分ける。
+- 可変フォントは名前付きインスタンスごとに別候補（`FontFace.variation`）。フォントを開くときは `fonts.open_face` を使う
+  （`open_font` は可変フォントのインスタンスを考慮しない）。
+- フォントファイルは常にメモリに読み込んで開く（`fonts._read`）。ファイルを開いたままキャッシュすると Windows で削除・差し替えできなくなる。
 
 ## フォントのライセンス（重要）
 
@@ -75,7 +86,7 @@ Python は 3.11〜3.13（推奨 3.12）。
 | `strokes.py` | とめ・はね・はらいの検出（骨格の端点を分類）と色分け表示。`kusefont strokes` で確認シートを出せる |
 | `transform.py` | `StyleParams` をアウトラインに適用（オフセット→アフィン→揺らぎ） |
 | `builder.py` | 変形後のグリフから TTF を組み立てる |
-| `matching.py` | 近いベースフォントのランキング |
+| `matching.py` | ベースフォントの自動選定（静的特徴で並べる → 全候補に癖を適用して比べる） |
 | `ai/embedding.py` | 形状埋め込み（ONNX があれば NN、なければ HOG） |
 | `simulate.py` | テスト・デモ用の合成スキャン |
 | `evaluate.py` | 手書き風フォントを正解にしたベンチマーク |

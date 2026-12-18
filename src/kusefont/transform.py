@@ -78,9 +78,20 @@ def _offset(path: pathops.Path, delta: float, round_join: bool = False) -> patho
     stroke.convertConicsToQuads()
     # ストローク輪郭は線が交差する所で自己交差するので、先に整理しないと
     # 「き」の横画のように合成後に塗りが抜ける（tests/test_pipeline.py の回帰テスト参照）
-    stroke.simplify(fix_winding=True)
-    op = pathops.PathOp.UNION if delta > 0 else pathops.PathOp.DIFFERENCE
-    return pathops.op(path, stroke, op, fix_winding=True)
+    # Skia のブール演算は、ごく稀に数値的に解けずに失敗する（はちまるポップ手本・一部ベースで発生）。
+    # 失敗したらその変形は諦めて元の輪郭を返す（1 グリフの太さや角が少し違うだけで済む）。
+    # 失敗の回数は OFFSET_FAILURES で数えて、書き出し時に報告できるようにしている。
+    try:
+        stroke.simplify(fix_winding=True)
+        op = pathops.PathOp.UNION if delta > 0 else pathops.PathOp.DIFFERENCE
+        return pathops.op(path, stroke, op, fix_winding=True)
+    except pathops.PathOpsError:
+        OFFSET_FAILURES.append(delta)
+        return path
+
+
+# 輪郭のオフセットに失敗した回数（builder が書き出しのたびにリセットして数える）
+OFFSET_FAILURES: list[float] = []
 
 
 def round_corners(path: pathops.Path, params: StyleParams, frame: GlyphFrame) -> pathops.Path:
@@ -135,7 +146,10 @@ def transform_path(src: pathops.Path, params: StyleParams, frame: GlyphFrame,
         pen = DisplacePen(pen, params.jitter * frame.upm, wavelength=frame.upm * 0.35, seed=seed)
     path.draw(TransformPen(pen, affine_for(params, frame, center)))
     # TrueType の向き（外側が時計回り）に揃え、重なりを解消する
-    out.simplify(fix_winding=True, clockwise=True)
+    try:
+        out.simplify(fix_winding=True, clockwise=True)
+    except pathops.PathOpsError:
+        OFFSET_FAILURES.append(0.0)
     return out
 
 

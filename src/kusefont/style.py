@@ -141,7 +141,8 @@ def _delta_to_params(d: GlyphDelta, ref_sw: float, fallback: StyleParams) -> Sty
 
 
 def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
-                   sidebearings: dict[str, float] | None = None) -> StyleEstimate:
+                   sidebearings: dict[str, float] | None = None,
+                   with_strokes: bool = True) -> StyleEstimate:
     """書き手の字形とベースフォントの同じ字を比べて、全体と文字ごとの癖を推定する。
 
     sidebearings（文字 → 左右の余白の合計, em 比）は手本がフォントのときだけ渡される。
@@ -191,7 +192,8 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
         per_char[ch] = replace(_delta_to_params(d, ref_sw, fb), weight_delta=g.weight_delta,
                                round_out=g.round_out, round_in=g.round_in)
     return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas), per_script,
-                         dict(sidebearings or {}), ref_sw, _stroke_stats(user_glyphs, base, list(deltas)))
+                         dict(sidebearings or {}), ref_sw,
+                         _stroke_stats(user_glyphs, base, list(deltas)) if with_strokes else {})
 
 
 MIN_CHARS_PER_SCRIPT = 3
