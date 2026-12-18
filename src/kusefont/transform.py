@@ -71,9 +71,17 @@ def _offset(path: pathops.Path, delta: float) -> pathops.Path:
     return pathops.op(path, stroke, op, fix_winding=True)
 
 
-def affine_for(params: StyleParams, frame: GlyphFrame) -> Transform:
-    cx, cy = frame.advance / 2, frame.center_y
-    t = Transform().translate(cx, cy)
+def affine_for(params: StyleParams, frame: GlyphFrame,
+               center: tuple[float, float] | None = None) -> Transform:
+    """center（既定は em の中心）を基準に変形する。
+
+    癖の計測（大きさの比・重心のずれ）は字面の中心基準なので、実際のグリフには
+    字面の中心を渡す。em の中心で拡大すると、下寄りの字（英小文字など）が上下に動いてしまう。
+    """
+    cx, cy = center if center is not None else (frame.advance / 2, frame.center_y)
+    # 送り幅が変わる字（プロポーショナル字）は、送り幅の中央に字面が残るよう半分ずらす
+    shift = (new_advance(params, frame) - frame.advance) / 2
+    t = Transform().translate(cx + shift, cy)
     t = t.translate(params.offset_x * frame.upm, params.offset_y * frame.upm)
     # 垂直シアー（右上がり）: y' = y + x*tan(rise)
     t = t.transform((1, math.tan(math.radians(params.rise_deg)), 0, 1, 0, 0))
@@ -85,6 +93,8 @@ def affine_for(params: StyleParams, frame: GlyphFrame) -> Transform:
 
 def transform_path(src: pathops.Path, params: StyleParams, frame: GlyphFrame,
                    glyph_name: str = "") -> pathops.Path:
+    x0, y0, x1, y1 = src.bounds
+    center = ((x0 + x1) / 2, (y0 + y1) / 2)
     path = _offset(pathops.Path(src), params.weight_delta * frame.upm)
 
     out = pathops.Path()
@@ -92,7 +102,7 @@ def transform_path(src: pathops.Path, params: StyleParams, frame: GlyphFrame,
     if params.jitter > 0:
         seed = zlib.crc32(glyph_name.encode("utf-8"))
         pen = DisplacePen(pen, params.jitter * frame.upm, wavelength=frame.upm * 0.35, seed=seed)
-    path.draw(TransformPen(pen, affine_for(params, frame)))
+    path.draw(TransformPen(pen, affine_for(params, frame, center)))
     # TrueType の向き（外側が時計回り）に揃え、重なりを解消する
     out.simplify(fix_winding=True, clockwise=True)
     return out

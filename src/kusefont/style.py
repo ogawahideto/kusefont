@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 
 import numpy as np
 
-from . import fonts
+from . import fonts, scripts
 from .features import GlyphDelta, compare, measure, robust_median
 
 # 推定値をこの範囲にクランプする（極端な値で字形が崩れるのを防ぐ）
@@ -14,8 +14,8 @@ LIMITS = {
     "slant_deg": (-20.0, 20.0),
     "rise_deg": (-8.0, 8.0),
     "weight_delta": (-0.03, 0.05),
-    "width_scale": (0.8, 1.2),
-    "size_scale": (0.8, 1.1),
+    "width_scale": (0.7, 1.35),
+    "size_scale": (0.75, 1.2),
     "offset_x": (-0.06, 0.06),
     "offset_y": (-0.06, 0.06),
     "jitter": (0.0, 0.012),
@@ -70,10 +70,19 @@ class StyleEstimate:
     per_char: dict[str, StyleParams] = field(default_factory=dict)
     deltas: dict[str, dict] = field(default_factory=dict)  # 診断用
     used_chars: list[str] = field(default_factory=list)
+    # 字種（scripts.SCRIPT_*）ごとのパラメータ。大きさ・横幅・位置だけが全体値と異なる
+    per_script: dict[str, StyleParams] = field(default_factory=dict)
+
+    def params_for(self, ch: str | None) -> StyleParams:
+        """その文字に適用する「字種レベル」のパラメータ（文字ごとの癖は含まない）。"""
+        if ch is None:
+            return self.global_params
+        return self.per_script.get(scripts.template_script(ch), self.global_params)
 
     def to_dict(self) -> dict:
         return {
             "global": self.global_params.to_dict(),
+            "per_script": {s: p.to_dict() for s, p in self.per_script.items()},
             "per_char": {c: p.to_dict() for c, p in self.per_char.items()},
             "deltas": self.deltas,
             "used_chars": self.used_chars,
@@ -85,6 +94,7 @@ class StyleEstimate:
             StyleParams.from_dict(d["global"]),
             {c: StyleParams.from_dict(p) for c, p in d.get("per_char", {}).items()},
             d.get("deltas", {}), d.get("used_chars", []),
+            {s: StyleParams.from_dict(p) for s, p in d.get("per_script", {}).items()},
         )
 
 
@@ -136,7 +146,37 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace) -> 
         jitter=_roughness_to_jitter(robust_median([d.roughness for d in ds], 0.0)),
     ).clamped()
 
-    per_char = {ch: _delta_to_params(d, ref_sw, g) for ch, d in deltas.items()}
-    # 線幅は 1 文字だけだと不安定なので、文字ごとの値は全体値に寄せておく
-    per_char = {ch: replace(p, weight_delta=g.weight_delta) for ch, p in per_char.items()}
-    return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas))
+    per_script = _estimate_per_script(deltas, g)
+    per_char = {}
+    for ch, d in deltas.items():
+        fb = per_script.get(scripts.template_script(ch), g)
+        # 線幅は 1 文字だけだと不安定なので、文字ごとの値は全体値に寄せておく
+        per_char[ch] = replace(_delta_to_params(d, ref_sw, fb), weight_delta=g.weight_delta)
+    return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas), per_script)
+
+
+MIN_CHARS_PER_SCRIPT = 3
+
+
+def _estimate_per_script(deltas: dict[str, GlyphDelta], g: StyleParams) -> dict[str, StyleParams]:
+    """字種ごとに大きさ・横幅・位置を推定する。
+
+    手書きでは「仮名を漢字より小さく書く」「英小文字を大きめに書く」など、字種で大きさが
+    変わることが多い。傾き・右上がり・太さは字種によらず一貫しやすいので全体値を使う。
+    サンプルが少ない字種は全体値のまま。
+    """
+    groups: dict[str, list[GlyphDelta]] = {}
+    for ch, d in deltas.items():
+        groups.setdefault(scripts.script_of(ch), []).append(d)
+    out = {}
+    for s, ds in groups.items():
+        if len(ds) < MIN_CHARS_PER_SCRIPT:
+            continue
+        out[s] = replace(
+            g,
+            width_scale=robust_median([d.width_ratio for d in ds], g.width_scale),
+            size_scale=robust_median([d.size_ratio for d in ds], g.size_scale),
+            offset_x=robust_median([d.dx for d in ds], g.offset_x),
+            offset_y=-robust_median([d.dy for d in ds], -g.offset_y),
+        ).clamped()
+    return out

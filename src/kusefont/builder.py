@@ -60,7 +60,6 @@ def build_font(
     codepoints = sorted(cmap) if not chars else sorted({ord(c) for c in chars if ord(c) in cmap})
     names = [".notdef"] + sorted({cmap[cp] for cp in codepoints} - {".notdef"})
 
-    g_params = estimate.global_params.scaled(strength)
     rev = {}
     for cp in codepoints:
         rev.setdefault(cmap[cp], chr(cp))
@@ -70,9 +69,10 @@ def build_font(
         adv = hmtx[name][0] if name in hmtx.metrics else upm
         frame = GlyphFrame(upm, adv, center_y)
         ch = rev.get(name)
-        params = g_params
+        # 全体の癖 → 字種ごとの癖（大きさ・横幅・位置）→ 書いた字ならその字の癖を混ぜる
+        params = estimate.params_for(ch).scaled(strength)
         if ch in estimate.per_char and per_char_blend > 0:
-            params = g_params.blend(estimate.per_char[ch].scaled(strength), per_char_blend)
+            params = params.blend(estimate.per_char[ch].scaled(strength), per_char_blend)
 
         path = pathops.Path()
         glyphset[name].draw(path.getPen(glyphSet=glyphset))

@@ -135,3 +135,49 @@ def test_bench_runs(jp_face):
     r = bench(jp_face, jp_face, chars="あいうABC")
     assert r.before_iou == pytest.approx(1.0)
     assert r.after_iou > 0.9
+
+
+# --- 字種ごとの癖 -------------------------------------------------------------------
+def test_script_classification():
+    from kusefont import scripts as S
+    assert S.script_of("あ") == S.HIRAGANA and S.script_of("ア") == S.KATAKANA
+    assert S.script_of("東") == S.KANJI and S.script_of("g") == S.LATIN_LOWER
+    assert S.script_of("Q") == S.LATIN_UPPER and S.script_of("7") == S.DIGIT
+    assert S.template_script("ア") == S.HIRAGANA  # 記入シートに無いカタカナはひらがなの値を借りる
+
+
+def test_per_script_size_detected(jp_face):
+    """ひらがなだけ 85% の大きさで書いた手本から、字種ごとの大きさを推定できる。"""
+    import cv2
+    from kusefont import scripts as S
+    px = config.GLYPH_PX
+    glyphs = {}
+    for ch in config.TEMPLATE_CHARS:
+        g = render_glyph(jp_face, ch, px)
+        if S.script_of(ch) == S.HIRAGANA:
+            ys, xs = np.nonzero(g)
+            c = ((xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2)
+            g = cv2.warpAffine(g, cv2.getRotationMatrix2D(c, 0, 0.85), (px, px))
+            g = np.where(g > 127, 255, 0).astype(np.uint8)
+        glyphs[ch] = g
+    est = estimate_style(glyphs, jp_face)
+    assert est.per_script[S.HIRAGANA].size_scale == pytest.approx(0.85, abs=0.03)
+    assert est.per_script[S.KANJI].size_scale == pytest.approx(1.0, abs=0.03)
+    # カタカナは記入シートに無いので、ひらがなの値が使われる
+    assert est.params_for("ア").size_scale == est.per_script[S.HIRAGANA].size_scale
+    # 保存・読み込みで字種別の値が失われない
+    assert StyleEstimate.from_dict(est.to_dict()).per_script.keys() == est.per_script.keys()
+
+
+# --- 手書き風フォントでのベンチマーク（samples/handwriting がある環境だけ） ----------------
+def test_handwriting_bench_regression(jp_face):
+    from pathlib import Path
+    from kusefont.evaluate import bench
+    from kusefont.fonts import list_faces
+    files = sorted((Path(__file__).resolve().parents[1] / "samples" / "handwriting").glob("*.ttf"))
+    if not files:
+        pytest.skip("samples/handwriting に手書き風フォントがありません（scripts/get_fonts.ps1 で取得）")
+    results = [bench(list_faces(f)[0], jp_face) for f in files]
+    gains = [r.after_iou - r.before_iou for r in results]
+    # v0.2.5 時点（Noto Sans JP ベース）で平均 +0.10。これを大きく下回ったら退行
+    assert np.mean(gains) > 0.07
