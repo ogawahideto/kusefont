@@ -38,7 +38,9 @@ Python は 3.11〜3.13（推奨 3.12）。
 - **手書き風フォントでのベンチマーク**：`kusefont bench samples\handwriting\*.ttf --base fonts\NotoSansJP-VF.ttf`
   手書き風の OFL フォント（Klee One・よもぎ・はちまるポップ・Zen Kurenaido、`get_fonts.ps1` で取得）を正解にして、
   癖の転写で手本にどれだけ近づくか（形状距離・重なり率）を測る。変形の改善はこの数値で評価する。
-  現状（Noto Sans JP ベース）: 重なり率の平均改善 +0.092、英数字の余白誤差 0.038 → 0.018 em。`tests` にも退行チェックがある（samples/handwriting があるときだけ実行）。
+  現状（記入シート 166 字・Noto Sans JP ベース）: 重なり率の平均改善 +0.077、英数字の余白誤差 0.038 → 0.018 em、角の誤差 1.9 → 1.4。`tests` にも退行チェックがある（samples/handwriting があるときだけ実行）。
+- **とめ・はね・はらいの検出を変えたら** `kusefont strokes samples\handwriting\KleeOne-Regular.ttf --out out\strokes.png` で
+  色分けシートを出し、目で確認する（はねのある字：永小水手子心力九刀己）。数値だけでは誤りに気づきにくい。
 - 紙に書かなくても検証できるよう、新しい特徴量を足すときは `simulate.FakeHand` にも対応するパラメータを足し、往復テストを書く。
 - GUI の重い処理は `MainWindow.run_bg()` 経由で別スレッドに逃がす。GUI スレッドで解析・フォント生成をしない。
 - コードのコメント・UI 文言・ドキュメントは日本語（自然な現代日本語）。識別子は英語。
@@ -70,6 +72,7 @@ Python は 3.11〜3.13（推奨 3.12）。
 | `features.py` | 字形画像からの特徴量（傾き・右上がり・線幅・ギザつき等） |
 | `style.py` | 参照フォントとの差分から `StyleParams` を推定（全体・字種別・文字別の 3 段階） |
 | `scripts.py` | 字種の分類（ひらがな・漢字・英字など） |
+| `strokes.py` | とめ・はね・はらいの検出（骨格の端点を分類）と色分け表示。`kusefont strokes` で確認シートを出せる |
 | `transform.py` | `StyleParams` をアウトラインに適用（オフセット→アフィン→揺らぎ） |
 | `builder.py` | 変形後のグリフから TTF を組み立てる |
 | `matching.py` | 近いベースフォントのランキング |

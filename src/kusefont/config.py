@@ -14,10 +14,21 @@ HIRAGANA_BASIC = (
 LATIN_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 LATIN_LOWER = "abcdefghijklmnopqrstuvwxyz"
 DIGITS = "0123456789"
-# 横画の右上がり・トメハネを測るための漢字（画数が少なく横画が多いもの）
-KANJI_PROBE = "一二三十土王日月木本永東京国"
 
-TEMPLATE_CHARS = HIRAGANA_BASIC + KANJI_PROBE + LATIN_UPPER + LATIN_LOWER + DIGITS
+# 漢字は「どの癖を測るためか」で選んでいる。画数が少なく、その要素がはっきり出る字を優先した。
+KANJI_PROBE = (
+    "一二三十土王日月木本東京国"  # 横画の右上がり・字面のバランス
+    "永"                          # 永字八法：とめ・はね・はらい・点・折れがすべて入る
+    "人入大八文父"                # はらい（左はらい・右はらい）
+    "小水手子了心寸"              # はね（縦画のはね・そりのはね）・点
+    "止正"                        # とめ
+    "口田回己力九刀"              # 角・折れ（角の丸み、折れの形）
+)
+# カタカナは直線と角が多く、ひらがなとは癖の出方が違うので一部を書いてもらう。
+# 角（コロヨ）、はらい（ノスク）、はね（レル）を含む字を選んだ。
+KATAKANA_PROBE = "アイウカキクコサシスセタトノフマムヨルレロン"
+
+TEMPLATE_CHARS = HIRAGANA_BASIC + KATAKANA_PROBE + KANJI_PROBE + LATIN_UPPER + LATIN_LOWER + DIGITS
 
 
 # --- 書き出し対象の文字セット ---------------------------------------------------

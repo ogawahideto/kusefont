@@ -199,3 +199,59 @@ def normalize_shape(binary: np.ndarray, size: int = 64) -> np.ndarray:
     oy, ox = (size - crop.shape[0]) // 2, (size - crop.shape[1]) // 2
     out[oy:oy + crop.shape[0], ox:ox + crop.shape[1]] = crop / 255.0
     return out
+
+
+# --- 角の丸み -------------------------------------------------------------------------
+# 円盤でオープニングすると「半径より鋭い凸角」だけが削れ、クロージングすると凹角だけが埋まる。
+# 鋭い角 1 個あたりの増減は r² × (1 - π/4) 程度なので、増減面積 / r² は「鋭い角の数」に比例し、
+# 線幅によらない。書き手の字とベースの字でこの値を比べれば、角の丸さの違いがわかる。
+
+def _disk(r: int) -> np.ndarray:
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+
+
+def corner_score(binary: np.ndarray, r: int, concave: bool = False) -> float:
+    """半径 r（px）より鋭い凸角（concave=True なら凹角）の量。
+
+    オープニングで削れる部分のうち、角が削れたものは r² 程度の小さな塊になる。
+    一方、半径より細い線やはらいの先端が削れると細長い大きな塊になる。
+    後者を数えると「線の細さ」が角の鋭さに混ざるので、面積が r² を超える塊は除外する。
+    """
+    if r < 1:
+        return 0.0
+    if concave:
+        changed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, _disk(r)) > binary
+    else:
+        changed = cv2.morphologyEx(binary, cv2.MORPH_OPEN, _disk(r)) < binary
+    n, _, stats, _ = cv2.connectedComponentsWithStats(changed.astype(np.uint8), connectivity=8)
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    return float(areas[areas <= r * r].sum()) / (r * r)
+
+
+def round_corners_raster(binary: np.ndarray, r: int, concave: bool = False) -> np.ndarray:
+    """ラスタ上で角を半径 r（px）に丸める（推定のためのシミュレーション）。"""
+    if r < 1:
+        return binary
+    op = cv2.MORPH_CLOSE if concave else cv2.MORPH_OPEN
+    return cv2.morphologyEx(binary, op, _disk(r))
+
+
+def estimate_corner_radius(user: np.ndarray, ref: np.ndarray, user_sw: float, ref_sw: float,
+                           concave: bool = False) -> float | None:
+    """ref の角をどれだけ丸めれば user の角の鋭さに一致するか（em 比）。
+
+    測定半径 r0 は両者の細い方の線幅の 35%（線を消さない範囲で、角を拾える大きさ）。
+    候補の丸め半径はベースの線の半幅の 90% まで（それ以上だと線自体が消える）。
+    """
+    px = user.shape[0]
+    r0 = int(round(0.35 * min(user_sw, ref_sw) * px))
+    if r0 < 2:
+        return None  # 解像度が足りない
+    target = corner_score(user, r0, concave)
+    r_max = int(0.9 * ref_sw * px / 2)
+    best_r, best_err = 0, abs(corner_score(ref, r0, concave) - target)
+    for r in range(1, max(r_max, 0) + 1):
+        err = abs(corner_score(round_corners_raster(ref, r, concave), r0, concave) - target)
+        if err < best_err:
+            best_r, best_err = r, err
+    return best_r / px

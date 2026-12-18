@@ -28,6 +28,7 @@ class GlyphFrame:
     advance: int
     center_y: float  # 字面の垂直中心（typoAscender と typoDescender の中点）
     letter_spacing: float = 0.0  # ユーザー指定の字間（em 比）。全グリフの送り幅に足す
+    max_round: float = 0.04      # 角を丸める半径の上限（em 比）。線の半幅より小さくする
 
 
 class DisplacePen(FilterPen):
@@ -62,18 +63,42 @@ class DisplacePen(FilterPen):
         self._outPen.qCurveTo(*[self._m(p) if p is not None else None for p in pts])
 
 
-def _offset(path: pathops.Path, delta: float) -> pathops.Path:
-    """輪郭を delta（フォント単位, 片側）だけ太らせる/細らせる。"""
+def _offset(path: pathops.Path, delta: float, round_join: bool = False) -> pathops.Path:
+    """輪郭を delta（フォント単位, 片側）だけ太らせる/細らせる。
+
+    太さの調整では角をとがったまま保つため、既定は留め継ぎ（マイター）。
+    round_join=True にすると角が半径 delta で丸まる（角の丸み処理で使う）。
+    丸め継ぎで細らせると「口」の内側の角が丸くなってしまうので、太さの調整には使わない。
+    """
     if abs(delta) < 0.5:
         return path
     stroke = pathops.Path(path)
-    stroke.stroke(abs(delta) * 2, pathops.LineCap.ROUND_CAP, pathops.LineJoin.ROUND_JOIN, 4)
+    join = pathops.LineJoin.ROUND_JOIN if round_join else pathops.LineJoin.MITER_JOIN
+    stroke.stroke(abs(delta) * 2, pathops.LineCap.BUTT_CAP, join, 4)
     stroke.convertConicsToQuads()
     # ストローク輪郭は線が交差する所で自己交差するので、先に整理しないと
     # 「き」の横画のように合成後に塗りが抜ける（tests/test_pipeline.py の回帰テスト参照）
     stroke.simplify(fix_winding=True)
     op = pathops.PathOp.UNION if delta > 0 else pathops.PathOp.DIFFERENCE
     return pathops.op(path, stroke, op, fix_winding=True)
+
+
+def round_corners(path: pathops.Path, params: StyleParams, frame: GlyphFrame) -> pathops.Path:
+    """凸角はオープニング（細らせて戻す）、凹角はクロージング（太らせて戻す）で丸める。
+
+    ベクターのまま処理するので輪郭の品質は落ちない。半径が線の半幅を超えると線が消えるので、
+    frame.max_round で上限をかける。
+    """
+    lim = frame.max_round * frame.upm
+    r_out = min(params.round_out * frame.upm, lim)
+    r_in = min(params.round_in * frame.upm, lim)
+    # オープニング：細らせる（凸角はとがったまま）→ 丸め継ぎで太らせる（凸角が半径 r で丸まる）
+    if r_out >= 1:
+        path = _offset(_offset(path, -r_out), r_out, round_join=True)
+    # クロージング：丸め継ぎで太らせる → 細らせる（凹角だけが半径 r で丸まる）
+    if r_in >= 1:
+        path = _offset(_offset(path, r_in, round_join=True), -r_in)
+    return path
 
 
 def affine_for(params: StyleParams, frame: GlyphFrame,
@@ -101,6 +126,7 @@ def transform_path(src: pathops.Path, params: StyleParams, frame: GlyphFrame,
     x0, y0, x1, y1 = src.bounds
     center = ((x0 + x1) / 2, (y0 + y1) / 2)
     path = _offset(pathops.Path(src), params.weight_delta * frame.upm)
+    path = round_corners(path, params, frame)
 
     out = pathops.Path()
     pen = out.getPen()

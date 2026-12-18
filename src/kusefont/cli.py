@@ -118,6 +118,29 @@ def cmd_bench(a) -> None:
         print(f"平均: 重なりの改善 {gain:+.3f}")
 
 
+def cmd_strokes(a) -> None:
+    """とめ・はね・はらい・鋭い角の検出結果を色分けしたシートを書き出す。"""
+    from .fonts import render_glyph
+    from .strokes import overlay_sheet
+
+    src = Path(a.source)
+    if src.is_dir():
+        glyphs, title = _project(str(src)).glyphs, f"プロジェクト: {src.name}"
+    else:
+        face = _face(str(src), a.index)
+        glyphs = {c: render_glyph(face, c) for c in a.chars if ord(c) in face_cmap(face)}
+        title = f"フォント: {face.label}"
+    if not glyphs:
+        sys.exit("字形がありません。")
+    imwrite(a.out, overlay_sheet(glyphs, a.chars, cols=a.cols, title=title))
+    print(a.out)
+
+
+def face_cmap(face):
+    from .fonts import open_font
+    return open_font(face.path, face.index).getBestCmap()
+
+
 def cmd_demo(a) -> None:
     """合成スキャン → 取り込み → 解析 → 書き出し までを一気に実行する。"""
     out = Path(a.out)
@@ -188,6 +211,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--strength", type=float, default=1.0)
     s.add_argument("--blend", type=float, default=0.5)
     s.set_defaults(func=cmd_bench)
+
+    s = sub.add_parser("strokes", help="とめ・はね・はらいの検出結果をシートに書き出す")
+    s.add_argument("source", help="プロジェクトフォルダ、またはフォントファイル")
+    s.add_argument("--out", default="out/strokes.png")
+    s.add_argument("--chars", default=config.KANJI_PROBE + config.KATAKANA_PROBE)
+    s.add_argument("--cols", type=int, default=10)
+    s.add_argument("--index", type=int, default=0)
+    s.set_defaults(func=cmd_strokes)
 
     s = sub.add_parser("demo", help="合成データで全工程を試す（紙不要）")
     s.add_argument("--font", required=True)

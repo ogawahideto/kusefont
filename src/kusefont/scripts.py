@@ -1,7 +1,8 @@
 """文字の字種分類。
 
-記入シートに無い字種（カタカナ等）は、形の近い字種の推定値を借りて適用する
-（template_script）。分類を変えたら style.py の字種別推定と bench の数値を確認すること。
+推定値が無い字種（古いプロジェクトでカタカナを書いていない場合など）は、
+形の近い字種の推定値を借りて適用する（fallback_script）。
+分類を変えたら style.py の字種別推定と bench の数値を確認すること。
 """
 
 from __future__ import annotations
@@ -37,11 +38,10 @@ def script_of(ch: str) -> str:
     return OTHER
 
 
-# 記入シートに無い字種 → 推定値を借りる字種
+# 推定値が無い字種 → 推定値を借りる字種
 _BORROW = {KATAKANA: HIRAGANA}
 
 
-def template_script(ch: str) -> str:
-    """推定値を引くときの字種（記入シートに無い字種は近い字種に読み替える）。"""
-    s = script_of(ch)
-    return _BORROW.get(s, s)
+def fallback_script(script: str) -> str | None:
+    """その字種の推定値が無いときに代わりに使う字種。"""
+    return _BORROW.get(script)

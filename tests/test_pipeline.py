@@ -143,7 +143,7 @@ def test_script_classification():
     assert S.script_of("あ") == S.HIRAGANA and S.script_of("ア") == S.KATAKANA
     assert S.script_of("東") == S.KANJI and S.script_of("g") == S.LATIN_LOWER
     assert S.script_of("Q") == S.LATIN_UPPER and S.script_of("7") == S.DIGIT
-    assert S.template_script("ア") == S.HIRAGANA  # 記入シートに無いカタカナはひらがなの値を借りる
+    assert S.fallback_script(S.KATAKANA) == S.HIRAGANA  # カタカナの推定値が無ければひらがなを借りる
 
 
 def test_per_script_size_detected(jp_face):
@@ -163,7 +163,10 @@ def test_per_script_size_detected(jp_face):
     est = estimate_style(glyphs, jp_face)
     assert est.per_script[S.HIRAGANA].size_scale == pytest.approx(0.85, abs=0.03)
     assert est.per_script[S.KANJI].size_scale == pytest.approx(1.0, abs=0.03)
-    # カタカナは記入シートに無いので、ひらがなの値が使われる
+    # カタカナは自分の推定値が使われる（ひらがなだけ縮めたのでカタカナは 1.0 付近）
+    assert est.params_for("ア").size_scale == pytest.approx(1.0, abs=0.03)
+    # カタカナの推定値が無いプロジェクトでは、ひらがなの値を借りる
+    est.per_script.pop(S.KATAKANA)
     assert est.params_for("ア").size_scale == est.per_script[S.HIRAGANA].size_scale
     # 保存・読み込みで字種別の値が失われない
     assert StyleEstimate.from_dict(est.to_dict()).per_script.keys() == est.per_script.keys()
@@ -179,8 +182,10 @@ def test_handwriting_bench_regression(jp_face):
         pytest.skip("samples/handwriting に手書き風フォントがありません（scripts/get_fonts.ps1 で取得）")
     results = [bench(list_faces(f)[0], jp_face) for f in files]
     gains = [r.after_iou - r.before_iou for r in results]
-    # v0.2.5 時点（Noto Sans JP ベース）で平均 +0.09。これを大きく下回ったら退行
-    assert np.mean(gains) > 0.07
+    # 記入シート 166 字（v0.3）・Noto Sans JP ベースで平均 +0.077。これを大きく下回ったら退行
+    assert np.mean(gains) > 0.06
+    # 角の丸さも手本に近づいていること（v0.3 で平均 1.9 → 1.4）
+    assert np.mean([r.after_corner_err for r in results]) < 0.85 * np.mean([r.before_corner_err for r in results])
     # 英数字の余白（字間）も手本に近づいていること（v0.2.5 時点で平均 0.038 → 0.018）
     assert np.mean([r.after_sb_err for r in results]) < 0.7 * np.mean([r.before_sb_err for r in results])
 
@@ -223,3 +228,74 @@ def test_weight_offset_keeps_fill(jp_face, delta):
         # 塗りが抜けると内側に余計な輪郭（穴）が増える
         assert len(list(out.contours)) <= n_src + (0 if delta > 0 else 2), ch
         assert (abs(out.area) > abs(src.area)) == (delta > 0), ch
+
+
+# --- 角の丸み ---------------------------------------------------------------------------
+def test_corner_radius_roundtrip(jp_face):
+    """ベースの角をラスタ上で 4px 丸めた字から、丸め半径 4px を復元できる。"""
+    from kusefont.features import estimate_corner_radius, round_corners_raster
+    r = render_glyph(jp_face, "口")
+    m = measure(r)
+    u = round_corners_raster(r, 4)
+    assert estimate_corner_radius(u, r, m.stroke_width, m.stroke_width) * r.shape[0] == pytest.approx(4, abs=1)
+    assert estimate_corner_radius(r, r, m.stroke_width, m.stroke_width) == 0
+
+
+def test_round_corners_reduce_sharpness(jp_face, tmp_path):
+    from kusefont.features import corner_score
+    from kusefont.fonts import FontFace
+    a = build_font(jp_face, StyleEstimate(StyleParams(), base_stroke_width=0.08), tmp_path / "a.ttf", "RoundA", charset="口田コE")
+    b = build_font(jp_face, StyleEstimate(StyleParams(round_out=0.02), base_stroke_width=0.08), tmp_path / "b.ttf", "RoundB", charset="口田コE")
+    fa, fb = FontFace(str(a), 0, "RoundA", "", True), FontFace(str(b), 0, "RoundB", "", True)
+    for ch in "口田コE":
+        # 丸め半径は線の半幅の 45% が上限なので、測定半径（4px）までは丸まらない。明確に減っていれば良い
+        assert corner_score(render_glyph(fb, ch), 4) <= corner_score(render_glyph(fa, ch), 4) * 0.6, ch
+
+
+# --- とめ・はね・はらい -------------------------------------------------------------------
+def _canvas():
+    return np.zeros((config.GLYPH_PX,) * 2, np.uint8)
+
+
+def _poly(img, pts, widths):
+    """幅の変わる折れ線を描く（はらい・はねのテスト用の人工的な画）。"""
+    import cv2
+    for (p0, p1), (w0, w1) in zip(zip(pts[:-1], pts[1:]), zip(widths[:-1], widths[1:])):
+        for t in np.linspace(0, 1, 60):
+            x = p0[0] + (p1[0] - p0[0]) * t
+            y = p0[1] + (p1[1] - p0[1]) * t
+            cv2.circle(img, (int(x), int(y)), max(1, int((w0 + (w1 - w0) * t) / 2)), 255, -1)
+    return img
+
+
+def test_detect_harai():
+    from kusefont.strokes import HARAI, detect_endpoints
+    # 右上から左下へ、先に行くほど細くなる画（左はらい）
+    img = _poly(_canvas(), [(130, 30), (90, 100), (40, 160)], [16, 14, 3])
+    kinds = {(round(e.x * 192 / 20), round(e.y * 192 / 20)): e.kind for e in detect_endpoints(img)[0]}
+    assert HARAI in kinds.values()
+
+
+def test_detect_hane():
+    from kusefont.strokes import HANE, detect_endpoints
+    # 上から下りてきて、左上に跳ねる画（「小」の縦画のはね）
+    img = _poly(_canvas(), [(110, 20), (110, 160), (80, 140)], [14, 14, 6])
+    assert HANE in [e.kind for e in detect_endpoints(img)[0]]
+
+
+def test_detect_blunt_horizontal():
+    from kusefont.strokes import HANE, HARAI, START, TOME, detect_endpoints
+    # 太さが一定の横画：左端は書き始め、右端はとめ
+    img = _poly(_canvas(), [(30, 96), (160, 96)], [14, 14])
+    kinds = sorted(e.kind for e in detect_endpoints(img)[0])
+    assert kinds == sorted([START, TOME])
+    assert HANE not in kinds and HARAI not in kinds
+
+
+def test_stroke_stats_and_sheet(jp_face):
+    from kusefont.strokes import overlay_sheet
+    glyphs = {c: render_glyph(jp_face, c) for c in "永人小"}
+    est = estimate_style(glyphs, jp_face)
+    assert set(est.stroke_stats) == {"user", "base"}
+    sheet = overlay_sheet(glyphs, "永人小", cols=3)
+    assert sheet.ndim == 3 and sheet.shape[1] > 0

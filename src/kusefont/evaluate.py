@@ -7,6 +7,7 @@
     shape_dist  形状埋め込み（HOG または ONNX）のコサイン距離。小さいほど近い
     iou         記入枠座標系で重ねたときのインクの重なり率。大きいほど近い
     sb_err      英数字の左右の余白（送り幅 − 字面の幅）の誤差の平均（em 比）。小さいほど字間が近い
+    corner_err  凸角の鋭さ（features.corner_score）の差の平均。小さいほど角の丸さが近い
 """
 
 from __future__ import annotations
@@ -33,11 +34,29 @@ class BenchResult:
     after_iou: float
     before_sb_err: float = 0.0
     after_sb_err: float = 0.0
+    before_corner_err: float = 0.0
+    after_corner_err: float = 0.0
 
     def line(self) -> str:
         return (f"{self.target:20s} 形状距離 {self.before_shape:.3f} → {self.after_shape:.3f}   "
                 f"重なり {self.before_iou:.3f} → {self.after_iou:.3f}   "
-                f"余白誤差 {self.before_sb_err:.3f} → {self.after_sb_err:.3f}")
+                f"余白誤差 {self.before_sb_err:.3f} → {self.after_sb_err:.3f}   "
+                f"角誤差 {self.before_corner_err:.1f} → {self.after_corner_err:.1f}")
+
+
+def corner_error(target: FontFace, other: FontFace, chars: str) -> float:
+    """凸角の鋭さの差。測定半径は両者の細い方の線幅の 35%（推定と同じ条件。線そのものは削らない）。"""
+    from .features import corner_score, measure
+    errs = []
+    for c in chars:
+        a, b = render_glyph(target, c), render_glyph(other, c)
+        ma, mb = measure(a), measure(b)
+        if ma is None or mb is None:
+            continue
+        r0 = int(round(0.35 * min(ma.stroke_width, mb.stroke_width) * a.shape[0]))
+        if r0 >= 2:
+            errs.append(abs(corner_score(a, r0) - corner_score(b, r0)))
+    return float(np.mean(errs)) if errs else 0.0
 
 
 def sidebearing_error(target: FontFace, other: FontFace, chars: str) -> float:
@@ -77,4 +96,7 @@ def bench(target: FontFace, base: FontFace, chars: str = config.TEMPLATE_CHARS,
         after = compare_fonts(target, generated, chars)
         sb_before = sidebearing_error(target, base, chars)
         sb_after = sidebearing_error(target, generated, chars)
-    return BenchResult(target.family, before[0], after[0], before[1], after[1], sb_before, sb_after)
+        c_before = corner_error(target, base, chars)
+        c_after = corner_error(target, generated, chars)
+    return BenchResult(target.family, before[0], after[0], before[1], after[1], sb_before, sb_after,
+                       c_before, c_after)

@@ -58,6 +58,10 @@ def build_font(
     hmtx = src["hmtx"]
     glyphset = src.getGlyphSet()
 
+    # 角を丸める半径の上限：太さ調整後の線の半幅の 45%（それ以上は細い線が消える）
+    sw = estimate.base_stroke_width or 0.08
+    max_round = max(0.0, 0.45 * (sw / 2 + estimate.global_params.weight_delta * strength))
+
     chars = resolve_charset(charset)
     codepoints = sorted(cmap) if not chars else sorted({ord(c) for c in chars if ord(c) in cmap})
     names = [".notdef"] + sorted({cmap[cp] for cp in codepoints} - {".notdef"})
@@ -69,7 +73,7 @@ def build_font(
     glyphs, metrics = {}, {}
     for i, name in enumerate(names):
         adv = hmtx[name][0] if name in hmtx.metrics else upm
-        frame = GlyphFrame(upm, adv, center_y, letter_spacing if name != ".notdef" else 0.0)
+        frame = GlyphFrame(upm, adv, center_y, letter_spacing if name != ".notdef" else 0.0, max_round)
         ch = rev.get(name)
         # 全体の癖 → 字種ごとの癖（大きさ・横幅・位置）→ 書いた字ならその字の癖を混ぜる
         params = estimate.params_for(ch).scaled(strength)

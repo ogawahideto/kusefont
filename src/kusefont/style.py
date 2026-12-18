@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 import numpy as np
 
 from . import fonts, scripts
-from .features import GlyphDelta, compare, measure, robust_median
+from .features import GlyphDelta, compare, estimate_corner_radius, measure, robust_median
 
 # 推定値をこの範囲にクランプする（極端な値で字形が崩れるのを防ぐ）
 LIMITS = {
@@ -20,6 +20,8 @@ LIMITS = {
     "offset_y": (-0.06, 0.06),
     "jitter": (0.0, 0.012),
     "tracking": (-0.1, 0.2),
+    "round_out": (0.0, 0.04),
+    "round_in": (0.0, 0.04),
 }
 
 
@@ -34,6 +36,8 @@ class StyleParams:
     offset_y: float = 0.0        # 字面の位置ずれ（em 比、上が正 = フォント座標系）
     jitter: float = 0.0          # 輪郭の揺らぎ振幅（em 比）
     tracking: float = 0.0        # 送り幅に足す量（em 比）。プロポーショナル字（英数字）だけに効く
+    round_out: float = 0.0       # 凸角（外側の角・線端の角）を丸める半径（em 比）
+    round_in: float = 0.0        # 凹角（画の付け根など内側の角）を丸める半径（em 比）
 
     def clamped(self) -> "StyleParams":
         kw = {}
@@ -50,7 +54,7 @@ class StyleParams:
             weight_delta=self.weight_delta * s,
             width_scale=1 + (self.width_scale - 1) * s, size_scale=1 + (self.size_scale - 1) * s,
             offset_x=self.offset_x * s, offset_y=self.offset_y * s, jitter=self.jitter * s,
-            tracking=self.tracking * s,
+            tracking=self.tracking * s, round_out=self.round_out * s, round_in=self.round_in * s,
         )
 
     def blend(self, other: "StyleParams", t: float) -> "StyleParams":
@@ -77,18 +81,29 @@ class StyleEstimate:
     per_script: dict[str, StyleParams] = field(default_factory=dict)
     # 手本がフォントのときの「文字 → 左右の余白の合計（em 比）」。書いた英数字の字間をこれに合わせる
     char_sidebearings: dict[str, float] = field(default_factory=dict)
+    # ベースフォントの線幅（em 比）。角を丸めすぎて線が消えないよう上限に使う
+    base_stroke_width: float = 0.0
+    # とめ・はね・はらいの統計（strokes.StrokeStats.to_dict）。{"user": ..., "base": ...}
+    # まだフォントには反映していない（診断・表示用。docs/ROADMAP.md）
+    stroke_stats: dict[str, dict] = field(default_factory=dict)
 
     def params_for(self, ch: str | None) -> StyleParams:
         """その文字に適用する「字種レベル」のパラメータ（文字ごとの癖は含まない）。"""
         if ch is None:
             return self.global_params
-        return self.per_script.get(scripts.template_script(ch), self.global_params)
+        s = scripts.script_of(ch)
+        if s in self.per_script:
+            return self.per_script[s]
+        fb = scripts.fallback_script(s)
+        return self.per_script.get(fb, self.global_params) if fb else self.global_params
 
     def to_dict(self) -> dict:
         return {
             "global": self.global_params.to_dict(),
             "per_script": {s: p.to_dict() for s, p in self.per_script.items()},
             "char_sidebearings": self.char_sidebearings,
+            "base_stroke_width": self.base_stroke_width,
+            "stroke_stats": self.stroke_stats,
             "per_char": {c: p.to_dict() for c, p in self.per_char.items()},
             "deltas": self.deltas,
             "used_chars": self.used_chars,
@@ -102,6 +117,8 @@ class StyleEstimate:
             d.get("deltas", {}), d.get("used_chars", []),
             {s: StyleParams.from_dict(p) for s, p in d.get("per_script", {}).items()},
             d.get("char_sidebearings", {}),
+            d.get("base_stroke_width", 0.0),
+            d.get("stroke_stats", {}),
         )
 
 
@@ -132,6 +149,8 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
     """
     deltas: dict[str, GlyphDelta] = {}
     ref_sws: list[float] = []
+    rounds_out: list[float | None] = []
+    rounds_in: list[float | None] = []
     for ch, img in user_glyphs.items():
         if not fonts.has_glyph(base, ch):
             continue
@@ -141,6 +160,9 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
             continue
         deltas[ch] = compare(um, rm)
         ref_sws.append(rm.stroke_width)
+        ref_img = fonts.render_glyph(base, ch, img.shape[0])
+        rounds_out.append(estimate_corner_radius(img, ref_img, um.stroke_width, rm.stroke_width))
+        rounds_in.append(estimate_corner_radius(img, ref_img, um.stroke_width, rm.stroke_width, True))
     if not deltas:
         return StyleEstimate(StyleParams())
 
@@ -155,6 +177,8 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
         offset_x=robust_median([d.dx for d in ds], 0.0),
         offset_y=-robust_median([d.dy for d in ds], 0.0),
         jitter=_roughness_to_jitter(robust_median([d.roughness for d in ds], 0.0)),
+        round_out=robust_median(rounds_out, 0.0),
+        round_in=robust_median(rounds_in, 0.0),
     ).clamped()
 
     per_script = _estimate_per_script(deltas, g)
@@ -162,11 +186,12 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
         per_script = _estimate_tracking(per_script, g, sidebearings, base)
     per_char = {}
     for ch, d in deltas.items():
-        fb = per_script.get(scripts.template_script(ch), g)
-        # 線幅は 1 文字だけだと不安定なので、文字ごとの値は全体値に寄せておく
-        per_char[ch] = replace(_delta_to_params(d, ref_sw, fb), weight_delta=g.weight_delta)
+        fb = per_script.get(scripts.script_of(ch), g)
+        # 線幅と角の丸みは 1 文字だけだと不安定なので、文字ごとの値は全体値に寄せておく
+        per_char[ch] = replace(_delta_to_params(d, ref_sw, fb), weight_delta=g.weight_delta,
+                               round_out=g.round_out, round_in=g.round_in)
     return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas), per_script,
-                         dict(sidebearings or {}))
+                         dict(sidebearings or {}), ref_sw, _stroke_stats(user_glyphs, base, list(deltas)))
 
 
 MIN_CHARS_PER_SCRIPT = 3
@@ -186,7 +211,7 @@ def _estimate_tracking(per_script: dict[str, StyleParams], g: StyleParams,
         adv, ink_w = fonts.glyph_metrics(base, ch)
         if adv >= 0.98:  # 全角
             continue
-        s = scripts.template_script(ch)
+        s = scripts.script_of(ch)
         p = per_script.get(s, g)
         predicted = (adv - ink_w) * p.width_scale * p.size_scale
         groups.setdefault(s, []).append(sb_target - predicted)
@@ -231,3 +256,15 @@ def _estimate_per_script(deltas: dict[str, GlyphDelta], g: StyleParams) -> dict[
             offset_y=-robust_median([d.dy for d in ds], -g.offset_y),
         ).clamped()
     return out
+
+
+def _stroke_stats(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace, chars: list[str]) -> dict[str, dict]:
+    """書き手とベースフォントの、とめ・はね・はらいの統計を同じ字で比べられるように集計する。"""
+    from .strokes import detect_endpoints, summarize
+
+    user_eps, base_eps = [], []
+    for ch in chars:
+        img = user_glyphs[ch]
+        user_eps += detect_endpoints(img)[0]
+        base_eps += detect_endpoints(fonts.render_glyph(base, ch, img.shape[0]))[0]
+    return {"user": summarize(user_eps).to_dict(), "base": summarize(base_eps).to_dict()}

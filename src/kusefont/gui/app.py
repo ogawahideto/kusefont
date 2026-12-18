@@ -14,10 +14,11 @@ import tempfile
 from dataclasses import fields
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSlider, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
     QWidget,
@@ -40,7 +41,28 @@ PARAM_LABELS = {
     "offset_y": "位置ずれ 縦",
     "jitter": "揺らぎ",
     "tracking": "字間 英数字（em 比）",
+    "round_out": "角の丸み 外側（em 比）",
+    "round_in": "角の丸み 内側（em 比）",
 }
+
+
+def stroke_summary(est: StyleEstimate) -> str:
+    """とめ・はね・はらいの統計を、書き手とベースフォントで並べた文章にする。"""
+    u, b = est.stroke_stats.get("user", {}), est.stroke_stats.get("base", {})
+
+    def f(d, k, fmt):
+        v = d.get(k)
+        return "-" if v is None else format(v, fmt)
+
+    rows = [("はらいの先の細さ", "harai_taper", ".2f", "小さいほど細く抜く"),
+            ("はねの角度", "hane_angle", ".0f", "度"),
+            ("はねの長さ", "hane_len", ".3f", "em"),
+            ("とめの膨らみ", "tome_bulge", ".2f", "1 より大きいと膨らむ")]
+    lines = ["とめ・はね・はらい（あなた / ベース）"]
+    for label, k, fmt, note in rows:
+        lines.append(f"・{label}: {f(u, k, fmt)} / {f(b, k, fmt)}（{note}）")
+    lines.append("※ 現在は検出と比較のみで、フォントへの反映は今後の対応です")
+    return "\n".join(lines)
 
 
 def default_font_dirs() -> list[Path]:
@@ -164,6 +186,9 @@ class MainWindow(QMainWindow):
             b.clicked.connect(slot)
             row.addWidget(b)
         v.addLayout(row)
+        self.show_strokes = QCheckBox("とめ・はね・はらいを表示（青=とめ 赤=はね 緑=はらい 灰=書き始め 黄=鋭い角）")
+        self.show_strokes.toggled.connect(lambda _: self._refresh_glyphs())
+        v.addWidget(self.show_strokes)
         self.glyph_list = QListWidget()
         self.glyph_list.setViewMode(QListWidget.IconMode)
         self.glyph_list.setIconSize(QSize(56, 56))
@@ -181,9 +206,17 @@ class MainWindow(QMainWindow):
 
     def _refresh_glyphs(self):
         self.glyph_list.clear()
+        overlay = self.show_strokes.isChecked() if hasattr(self, "show_strokes") else False
+        self.glyph_list.setIconSize(QSize(112, 112) if overlay else QSize(56, 56))
+        if overlay:
+            from ..strokes import overlay as stroke_overlay
         for ch, img in sorted(self.project.glyphs.items()):
-            inv = 255 - img
-            qimg = QImage(inv.data, inv.shape[1], inv.shape[0], inv.strides[0], QImage.Format_Grayscale8).copy()
+            if overlay:
+                rgb = np.ascontiguousarray(stroke_overlay(img)[:, :, ::-1])
+                qimg = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format_RGB888).copy()
+            else:
+                inv = 255 - img
+                qimg = QImage(inv.data, inv.shape[1], inv.shape[0], inv.strides[0], QImage.Format_Grayscale8).copy()
             self.glyph_list.addItem(QListWidgetItem(QIcon(QPixmap.fromImage(qimg)), ch))
         self._refresh_project_label()
 
@@ -333,7 +366,8 @@ class MainWindow(QMainWindow):
         def done(est: StyleEstimate):
             self.project.save()
             self._load_params()
-            QMessageBox.information(self, "KuseFont", f"{len(est.used_chars)} 文字から癖を推定しました。「4. 調整・書き出し」で確認できます。")
+            QMessageBox.information(self, "KuseFont", f"{len(est.used_chars)} 文字から癖を推定しました。「4. 調整・書き出し」で確認できます。"
+                                    + ("\n\n" + stroke_summary(est) if est.stroke_stats else ""))
 
         self.run_bg(self.project.analyze, busy="癖を解析中…", on_done=done)
 
