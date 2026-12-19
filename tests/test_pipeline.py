@@ -172,6 +172,71 @@ def test_per_script_size_detected(jp_face):
     assert StyleEstimate.from_dict(est.to_dict()).per_script.keys() == est.per_script.keys()
 
 
+# --- 全角字の大きさと送り幅（docs/NEXT_STEPS.md A-1） ---------------------------------
+def _ink_height(face, ch):
+    ys = np.nonzero(render_glyph(face, ch))[0]
+    return ys.max() - ys.min() + 1
+
+
+def test_fullwidth_size_normalized(jp_face, tmp_path):
+    """記入枠に小さく書いても、全角の字面はベースの大きさに揃い、送り幅は 1em のまま。
+
+    字種間の大きさの比（ひらがなを漢字の 85% に書く）は残る。
+    """
+    import cv2
+    from kusefont import scripts as S
+    from kusefont.fonts import FontFace, glyph_metrics
+    px = config.GLYPH_PX
+    glyphs = {}
+    for ch in config.TEMPLATE_CHARS:
+        g = render_glyph(jp_face, ch, px)
+        k = 0.8 * (0.85 if S.script_of(ch) == S.HIRAGANA else 1.0)
+        ys, xs = np.nonzero(g)
+        c = ((xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2)
+        g = cv2.warpAffine(g, cv2.getRotationMatrix2D(c, 0, k), (px, px))
+        glyphs[ch] = np.where(g > 127, 255, 0).astype(np.uint8)
+    est = estimate_style(glyphs, jp_face, with_strokes=False)
+    # 全角字はひらがな 46 字（0.68）・カタカナと漢字 58 字（0.8）なので中央値は 0.8
+    assert est.size_reference == pytest.approx(0.8, abs=0.03)
+    assert StyleEstimate.from_dict(est.to_dict()).size_reference == est.size_reference
+    chars = "あいかきくけ東京国日本AHab"
+    out = build_font(jp_face, est, tmp_path / "n.ttf", "NormHand", charset=chars)
+    built = FontFace(str(out), 0, "NormHand", "", True)
+    for ch in "東京国日本":
+        assert _ink_height(built, ch) / _ink_height(jp_face, ch) == pytest.approx(1.0, abs=0.05)
+        assert glyph_metrics(built, ch)[0] == pytest.approx(1.0, abs=0.002)
+    assert glyph_metrics(built, "あ")[0] == pytest.approx(1.0, abs=0.002)
+    hira = np.mean([_ink_height(built, c) / _ink_height(jp_face, c) for c in "あいかきくけ"])
+    assert hira == pytest.approx(0.85, abs=0.05)
+    # 英字も同じ倍率で戻る（字面と送り幅の比は保たれる）
+    adv, ink = glyph_metrics(built, "H")
+    adv0, ink0 = glyph_metrics(jp_face, "H")
+    assert ink / ink0 == pytest.approx(1.0, abs=0.05) and adv / adv0 == pytest.approx(1.0, abs=0.05)
+    # 癖の強さ 0 ならベースそのままの大きさ
+    out0 = build_font(jp_face, est, tmp_path / "z.ttf", "ZeroHand", charset="東", strength=0.0)
+    assert _ink_height(FontFace(str(out0), 0, "ZeroHand", "", True), "東") == pytest.approx(
+        _ink_height(jp_face, "東"), abs=2)
+
+
+def test_font_reference_keeps_absolute_size(jp_face):
+    """手本がフォントなら em に対する大きさに意味があるので、大きさの補正はしない。"""
+    from kusefont.fonts import glyph_metrics
+    chars = "あいうえおかきくけこ東京国日本"
+    glyphs = {c: render_glyph(jp_face, c) for c in chars}
+    sb = {c: glyph_metrics(jp_face, c)[0] - glyph_metrics(jp_face, c)[1] for c in chars}
+    assert estimate_style(glyphs, jp_face, sb, with_strokes=False).size_reference == 1.0
+
+
+def test_fullwidth_size_roundtrip_from_scan(jp_face):
+    """合成スキャン（記入枠に 85% の大きさで書く）から、全角の大きさの基準を復元できる。"""
+    hand = FakeHand.realistic(slant_deg=0, rise_deg=0, thicken_px=0, size_scale=0.85, seed=3)
+    glyphs = {}
+    for i in range(len(paginate(config.TEMPLATE_CHARS))):
+        glyphs.update(scan_image(fake_scan(jp_face, hand, i)).glyphs)
+    est = estimate_style(glyphs, jp_face, with_strokes=False)
+    assert est.size_reference == pytest.approx(0.85, abs=0.03)
+
+
 # --- 手書き風フォントでのベンチマーク（samples/handwriting がある環境だけ） ----------------
 def test_handwriting_bench_regression(jp_face):
     from pathlib import Path

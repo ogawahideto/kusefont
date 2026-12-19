@@ -131,6 +131,8 @@ def choose_base(user_glyphs: dict[str, np.ndarray], candidates: list[fonts.FontF
         for i, r in enumerate(ranked):
             chars = "".join(c for c in probe if fonts.has_glyph(r.face, c))
             est = estimate_style({c: probe[c] for c in chars}, r.face, sb, with_strokes=False)
+            # 記入枠の座標で書き手の字と重ねて比べるので、全角の大きさをベースに揃える補正はかけない
+            est.size_reference = 1.0
             out = build_font(r.face, est, Path(d) / f"cand{i}.ttf", f"KuseCandidate{i}", charset=chars)
             sim = synth_similarity(probe, fonts.list_faces(out)[0])
             # 形状距離（0.2〜0.45 程度）と 1 − 重なり率（0.5〜0.7 程度）を同じくらいの重みで足す

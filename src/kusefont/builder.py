@@ -65,6 +65,9 @@ def build_font(
     from . import transform as _transform
     _transform.OFFSET_FAILURES.clear()
 
+    # 全角字の大きさをベースに揃える倍率（StyleEstimate.size_reference）。癖の強さに合わせて弱める
+    size_norm = 1 + (estimate.size_reference - 1) * strength
+
     chars = resolve_charset(charset)
     codepoints = sorted(cmap) if not chars else sorted({ord(c) for c in chars if ord(c) in cmap})
     names = [".notdef"] + sorted({cmap[cp] for cp in codepoints} - {".notdef"})
@@ -84,6 +87,8 @@ def build_font(
             # 字間は字種単位の値なので、文字ごとの癖と混ぜて薄めない
             mixed = params.blend(estimate.per_char[ch].scaled(strength), per_char_blend)
             params = replace(mixed, tracking=params.tracking)
+        # フォント全体を size_norm で割る（字種間の大きさの比と、字面と字間の比は変わらない）
+        params = replace(params, size_scale=params.size_scale / size_norm, tracking=params.tracking / size_norm)
 
         path = pathops.Path()
         glyphset[name].draw(path.getPen(glyphSet=glyphset))

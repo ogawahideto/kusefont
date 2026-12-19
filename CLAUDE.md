@@ -38,7 +38,7 @@ Python は 3.11〜3.13（推奨 3.12）。
 - **手書き風フォントでのベンチマーク**：`kusefont bench samples\handwriting\*.ttf --base fonts\NotoSansJP-VF.ttf`
   手書き風の OFL フォント（Klee One・よもぎ・はちまるポップ・Zen Kurenaido、`get_fonts.ps1` で取得）を正解にして、
   癖の転写で手本にどれだけ近づくか（形状距離・重なり率）を測る。変形の改善はこの数値で評価する。
-  現状（記入シート 166 字・Noto Sans JP ベース）: 重なり率の平均改善 +0.077、英数字の余白誤差 0.038 → 0.018 em、角の誤差 1.9 → 1.4。`tests` にも退行チェックがある（samples/handwriting があるときだけ実行）。
+  現状（記入シート 166 字・Noto Sans JP ベース、2026-12-19 に Windows で計測）: 重なり率の平均改善 +0.184、英数字の余白誤差 0.043 → 0.020 em、全角の余白誤差 0.056 → 0.034 em、角の誤差 2.3 → 1.75。`tests` にも退行チェックがある（samples/handwriting があるときだけ実行）。
 - **とめ・はね・はらいの検出を変えたら** `kusefont strokes samples\handwriting\KleeOne-Regular.ttf --out out\strokes.png` で
   色分けシートを出し、目で確認する（はねのある字：永小水手子心力九刀己）。数値だけでは誤りに気づきにくい。
 - 紙に書かなくても検証できるよう、新しい特徴量を足すときは `simulate.FakeHand` にも対応するパラメータを足し、往復テストを書く。

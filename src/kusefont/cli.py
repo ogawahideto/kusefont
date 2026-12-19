@@ -143,6 +143,8 @@ def cmd_bench(a) -> None:
         gain = np.mean([r.after_iou - r.before_iou for r in results])
         after = np.mean([r.after_iou for r in results])
         print(f"平均: 重なり（変形後） {after:.3f}  改善 {gain:+.3f}")
+        fw = [np.mean([getattr(r, k) for r in results]) for k in ("before_fw_sb_err", "after_fw_sb_err")]
+        print(f"平均: 全角の余白誤差 {fw[0]:.3f} → {fw[1]:.3f} em")
 
 
 def _norm(name: str) -> str:

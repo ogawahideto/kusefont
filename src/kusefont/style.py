@@ -86,6 +86,12 @@ class StyleEstimate:
     # とめ・はね・はらいの統計（strokes.StrokeStats.to_dict）。{"user": ..., "base": ...}
     # まだフォントには反映していない（診断・表示用。docs/ROADMAP.md）
     stroke_stats: dict[str, dict] = field(default_factory=dict)
+    # 全角字（かな・漢字）の大きさの基準。ビルド時にすべての字の大きさをこれで割る。
+    # スキャン・スマホでは「記入枠に対してどれだけ小さく書くか」は枠の大きさに左右され、フォントの癖ではない。
+    # 全角の送り幅は 1em のまま、字面の大きさをベースに揃え、字種間の大きさの比だけを癖として残す
+    # （送り幅を詰めるのと字面と字間の比は同じで、縦書きや行の字送りの前提も崩れない）。
+    # 手本がフォントのときは em に対する大きさに意味があるので 1.0（補正しない）。
+    size_reference: float = 1.0
 
     def params_for(self, ch: str | None) -> StyleParams:
         """その文字に適用する「字種レベル」のパラメータ（文字ごとの癖は含まない）。"""
@@ -104,6 +110,7 @@ class StyleEstimate:
             "char_sidebearings": self.char_sidebearings,
             "base_stroke_width": self.base_stroke_width,
             "stroke_stats": self.stroke_stats,
+            "size_reference": self.size_reference,
             "per_char": {c: p.to_dict() for c, p in self.per_char.items()},
             "deltas": self.deltas,
             "used_chars": self.used_chars,
@@ -119,6 +126,7 @@ class StyleEstimate:
             d.get("char_sidebearings", {}),
             d.get("base_stroke_width", 0.0),
             d.get("stroke_stats", {}),
+            d.get("size_reference", 1.0),  # 以前のプロジェクトは補正なし（従来の動作）
         )
 
 
@@ -193,7 +201,18 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
                                round_out=g.round_out, round_in=g.round_in)
     return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas), per_script,
                          dict(sidebearings or {}), ref_sw,
-                         _stroke_stats(user_glyphs, base, list(deltas)) if with_strokes else {})
+                         _stroke_stats(user_glyphs, base, list(deltas)) if with_strokes else {},
+                         1.0 if sidebearings else _fullwidth_size(deltas, base, g.size_scale))
+
+
+def _fullwidth_size(deltas: dict[str, GlyphDelta], base: fonts.FontFace, fallback: float) -> float:
+    """全角字（ベースで送り幅が 1em の字）の大きさの中央値。全角字が少なければ全体値。"""
+    ds = [d for ch, d in deltas.items() if fonts.glyph_metrics(base, ch)[0] >= 0.98]
+    if len(ds) < MIN_CHARS_PER_SCRIPT:
+        return fallback
+    size = _scales(ds, 1.0, fallback)["size_scale"]
+    lo, hi = LIMITS["size_scale"]
+    return float(np.clip(size, lo, hi))
 
 
 MIN_CHARS_PER_SCRIPT = 3
