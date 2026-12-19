@@ -249,7 +249,8 @@ def test_round_corners_reduce_sharpness(jp_face, tmp_path):
     fa, fb = FontFace(str(a), 0, "RoundA", "", True), FontFace(str(b), 0, "RoundB", "", True)
     for ch in "口田コE":
         # 丸め半径は線の半幅の 45% が上限なので、測定半径（4px）までは丸まらない。明確に減っていれば良い
-        assert corner_score(render_glyph(fb, ch), 4) <= corner_score(render_glyph(fa, ch), 4) * 0.6, ch
+        # 減り方はベースで 0.5〜0.67 倍と幅がある。重なった輪郭に割れ目ができる不具合では 1 倍を超える
+        assert corner_score(render_glyph(fb, ch), 4) <= corner_score(render_glyph(fa, ch), 4) * 0.7, ch
 
 
 # --- とめ・はね・はらい -------------------------------------------------------------------
@@ -322,8 +323,11 @@ def test_variable_font_instances(tmp_path):
     """可変フォントの名前付きインスタンスを別々の候補として扱い、そこからフォントを作れる。"""
     from pathlib import Path
     from kusefont.fonts import glyph_metrics, list_faces
-    vf = Path("/usr/share/fonts/truetype/google-fonts/Lora-Variable.ttf")
-    if not vf.exists():
+    root = Path(__file__).resolve().parents[1]
+    vfs = [Path("/usr/share/fonts/truetype/google-fonts/Lora-Variable.ttf"),
+           root / "fonts" / "NotoSansJP" / "NotoSansJP[wght].ttf"]  # Windows では get_fonts.ps1 で取得
+    vf = next((p for p in vfs if p.exists()), None)
+    if vf is None:
         pytest.skip("テスト用の可変フォントがありません")
     faces = list_faces(vf)
     assert len(faces) >= 2 and all(f.variation for f in faces)

@@ -20,12 +20,17 @@ function Get-FontSet($dir, $baseUrl, $files, $license) {
         if ($name -match '^(LICENSE|OFL)') { $name = "OFL.txt" }
         $name = $name -replace '%5B', '[' -replace '%5D', ']'
         $dst = Join-Path $dir $name
-        if (Test-Path $dst) { continue }
+        # 可変フォントの名前（NotoSansJP[wght].ttf）の [ ] はワイルドカード扱いになるので、
+        # 一時ファイルに保存してから -LiteralPath で移す。
+        if (Test-Path -LiteralPath $dst) { continue }
+        $tmp = Join-Path $dir ("_download_" + [guid]::NewGuid().ToString("N") + ".tmp")
         try {
-            Invoke-WebRequest -Uri "$baseUrl/$f" -OutFile $dst -UseBasicParsing
+            Invoke-WebRequest -Uri "$baseUrl/$f" -OutFile $tmp -UseBasicParsing
+            Move-Item -LiteralPath $tmp -Destination $dst
             Write-Host "取得: $dir\$name"
         } catch {
             Write-Warning "取得失敗: $baseUrl/$f"
+            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
         }
     }
 }

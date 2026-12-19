@@ -136,7 +136,14 @@ def transform_path(src: pathops.Path, params: StyleParams, frame: GlyphFrame,
                    glyph_name: str = "") -> pathops.Path:
     x0, y0, x1, y1 = src.bounds
     center = ((x0 + x1) / 2, (y0 + y1) / 2)
-    path = _offset(pathops.Path(src), params.weight_delta * frame.upm)
+    path = pathops.Path(src)
+    # 可変フォント（Noto Sans JP など）は画ごとの輪郭が重なったまま入っている。
+    # 重なりを残したまま細らせると、重なった輪郭の境界まで削られて画の交点に割れ目ができる。
+    try:
+        path.simplify(fix_winding=True)
+    except pathops.PathOpsError:
+        OFFSET_FAILURES.append(0.0)
+    path = _offset(path, params.weight_delta * frame.upm)
     path = round_corners(path, params, frame)
 
     out = pathops.Path()

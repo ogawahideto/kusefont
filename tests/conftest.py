@@ -30,7 +30,11 @@ def _find_font():
         return list_faces(env)[0]
     faces = [f for f in discover_fonts([ROOT / "fonts"]) if "jp" in f.family.lower() or "gothic" in f.family.lower()]
     if faces:
-        return faces[0]
+        # get_fonts.ps1 で候補一式を取ると、名前順の先頭は BIZ UDゴシック Bold になる。
+        # テストの閾値は Noto Sans JP Regular 前提なので、それを優先し、次に Regular を選ぶ。
+        def rank(f):
+            return (f.family != "Noto Sans JP", f.style != "Regular")
+        return min(faces, key=rank)
     for c in CANDIDATES:
         if Path(c).exists():
             return list_faces(c)[0]
