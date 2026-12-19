@@ -231,3 +231,11 @@ def glyph_metrics(face: FontFace, ch: str) -> tuple[float, float]:
 @lru_cache(maxsize=16)
 def _ttfont(path: str, index: int) -> TTFont:
     return open_font(path, index)
+
+
+def clear_output_caches() -> None:
+    """同じパスに静的 TTF を再出力したとき、旧版の描画・収録文字・寸法を破棄する。"""
+    _pil_font.cache_clear()
+    _cmap.cache_clear()
+    _ttfont.cache_clear()
+    glyph_metrics.cache_clear()

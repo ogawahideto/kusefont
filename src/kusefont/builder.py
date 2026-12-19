@@ -13,9 +13,9 @@ from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from . import config
-from .fonts import FontFace, open_face
+from .fonts import FontFace, clear_output_caches, open_face
 from .style import StyleEstimate, StyleParams
-from .transform import GlyphFrame, is_proportional, new_advance, place_proportional, transform_path
+from .transform import GlyphFrame, affine_for, is_proportional, new_advance, place_proportional, transform_path
 
 ProgressFn = Callable[[int, int], None]
 
@@ -46,6 +46,7 @@ def build_font(
     per_char_blend: float = 0.5,
     progress: ProgressFn | None = None,
     letter_spacing: float = 0.0,
+    phone_endings=None,
 ) -> Path:
     src = open_face(base)
     _check_family_name(base.family, family_name)
@@ -64,6 +65,8 @@ def build_font(
 
     from . import transform as _transform
     _transform.OFFSET_FAILURES.clear()
+    if phone_endings is not None:
+        phone_endings.applied.clear()
 
     # 全角字の大きさをベースに揃える倍率（StyleEstimate.size_reference）。癖の強さに合わせて弱める
     size_norm = 1 + (estimate.size_reference - 1) * strength
@@ -97,6 +100,13 @@ def build_font(
         elif len(path) > 0:
             src_bounds = path.bounds
             path = transform_path(path, params, frame, name)
+            apply_ends = phone_endings is not None and ch in phone_endings.targets
+            if apply_ends:
+                # 字全体の中心や丸め処理に終筆の変更を波及させない。
+                x0, y0, x1, y1 = src_bounds
+                affine = affine_for(params, frame, ((x0+x1)/2, (y0+y1)/2))
+            if apply_ends:
+                path = phone_endings.apply(ch, path, base, frame, estimate.size_reference, strength, affine)
             if is_proportional(frame):
                 # 英数字は変形後の実際の字面に合わせて左右の余白を置き直す
                 path, advance = place_proportional(
@@ -152,5 +162,8 @@ def build_font(
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    replacing = out_path.exists()
     fb.save(str(out_path))
+    if replacing:
+        clear_output_caches()
     return out_path

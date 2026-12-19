@@ -241,6 +241,7 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, "新しいプロジェクトを作るフォルダ（空のフォルダ）")
         if d:
             self.project = Project(Path(d))
+            self._clear_endings()
             self.project.save()
             self._refresh_glyphs()
             self._refresh_base()
@@ -249,6 +250,7 @@ class MainWindow(QMainWindow):
     def _load_project(self, root: Path):
         try:
             self.project = Project.load(root)
+            self._clear_endings()
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "エラー", f"開けませんでした: {e}")
             return
@@ -262,6 +264,10 @@ class MainWindow(QMainWindow):
             return
 
         def done(n):
+            if n:
+                self._clear_endings()
+                if len(files) == 1 and Path(files[0]).suffix.lower() == ".json":
+                    self._select_endings(files[0])
             self.project.save()
             self._refresh_glyphs()
             msg = f"{n} 文字を取り込みました。"
@@ -281,6 +287,8 @@ class MainWindow(QMainWindow):
             return
 
         def done(n):
+            if n:
+                self._clear_endings()
             self.project.save()
             self._refresh_glyphs()
             self.import_msg.setText(f"{faces[0].label} から {n} 文字を手本として取り込みました。")
@@ -432,6 +440,24 @@ class MainWindow(QMainWindow):
         self.preview_text = QPlainTextEdit("あいうえお かきくけこ 東京\nThe quick brown fox 0123")
         self.preview_text.setMaximumHeight(80)
         right.addWidget(self.preview_text)
+        self.end_source = None
+        options = QHBoxLayout()
+        self.end_mode = QComboBox()
+        self.end_mode.addItems(["終筆の調整なし", "はねのみ", "はね・とめ・はらい"])
+        self.end_mode.setEnabled(False)
+        self.end_mode.setToolTip("はねの長さと向き、とめ・はらいの向きを調整します。線幅は変えません。")
+        choose = QPushButton("スマホの筆跡を選択…")
+        choose.clicked.connect(self._choose_endings)
+        self.end_label = QLabel("未選択")
+        options.addWidget(QLabel("終筆（試験）"))
+        options.addWidget(choose)
+        options.addWidget(self.end_mode)
+        options.addWidget(self.end_label, 1)
+        right.addLayout(options)
+        self.end_result = QLabel()
+        self.end_result.setWordWrap(True)
+        self.end_mode.currentIndexChanged.connect(lambda _: self.end_result.clear())
+        right.addWidget(self.end_result)
         self.preview = QLabel("（プレビュー）")
         self.preview.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.preview.setWordWrap(True)
@@ -495,6 +521,55 @@ class MainWindow(QMainWindow):
         self.project.charset = self.charset.currentText()
         self.project.family_name = self.family.text().strip() or "MyHand"
 
+    def _clear_endings(self):
+        self.end_source = None
+        self.end_mode.setCurrentIndex(0)
+        self.end_mode.setEnabled(False)
+        self.end_label.setText("未選択")
+        self.end_label.setToolTip("")
+        self.end_result.clear()
+
+    def _select_endings(self, source):
+        self.end_source = Path(source)
+        name = self.end_source.name
+        self.end_label.setText(name if len(name) <= 24 else name[:12] + "…" + name[-10:])
+        self.end_label.setToolTip(str(self.end_source))
+        self.end_mode.setEnabled(True)
+        self.end_result.clear()
+
+    def _choose_endings(self):
+        source, _ = QFileDialog.getOpenFileName(self, "手本と同じスマホの書き出し", "", "JSON (*.json)")
+        if source:
+            self._select_endings(source)
+            self.end_mode.setCurrentIndex(1)
+
+    def _build_task(self):
+        """画面の設定はメインスレッドで読み、筆跡の解析と書き出しは run_bg で行う。"""
+        from ..hooks import PhoneEndings
+        from dataclasses import replace
+
+        mode, source = self.end_mode.currentIndex(), self.end_source
+        proj = replace(self.project)
+        self.end_result.clear()
+
+        def build(out, progress=None):
+            endings = None
+            if mode and source:
+                if Path(out).resolve() == source.resolve():
+                    raise ValueError("スマホの筆跡と出力先は別のファイルにしてください。")
+                endings = PhoneEndings.load(source, hooks_only=mode == 1)
+            path = proj.build(out, progress, phone_endings=endings)
+            summary = [endings.summary()] if endings else []
+            return path, "\n".join(summary), proj.warnings
+
+        return proj, build
+
+    def _show_build_result(self, result):
+        path, summary, warnings = result
+        self.project.warnings = warnings
+        self.end_result.setText(summary)
+        return path
+
     def _ready(self) -> bool:
         if self.project.base is None or self.project.estimate is None:
             QMessageBox.information(self, "KuseFont", "先に「3. ベース選び・解析」で解析を実行してください。")
@@ -509,17 +584,11 @@ class MainWindow(QMainWindow):
         self._preview_count += 1
         name = f"KusePreview{self._preview_count}"
         out = Path(tempfile.gettempdir()) / f"{name}.ttf"
-        proj = self.project
-        saved = (proj.family_name, proj.charset)
+        proj, build = self._build_task()
+        proj.family_name, proj.charset = name, "".join(sorted(set(text) - {"\n"}))
 
-        def build():
-            proj.family_name, proj.charset = name, "".join(sorted(set(text) - {"\n"}))
-            try:
-                return proj.build(out)
-            finally:
-                proj.family_name, proj.charset = saved
-
-        def done(path):
+        def done(result):
+            path = self._show_build_result(result)
             fid = QFontDatabase.addApplicationFont(str(path))
             fams = QFontDatabase.applicationFontFamilies(fid)
             if not fams:
@@ -528,7 +597,7 @@ class MainWindow(QMainWindow):
             self.preview.setFont(QFont(fams[0], 36))
             self.preview.setText(text)
 
-        self.run_bg(build, busy="プレビューを生成中…", on_done=done)
+        self.run_bg(build, out, busy="プレビューを生成中…", on_done=done)
 
     def _export(self):
         if not self._ready():
@@ -537,11 +606,13 @@ class MainWindow(QMainWindow):
         f, _ = QFileDialog.getSaveFileName(self, "書き出し先", f"{self.project.family_name}.ttf", "TrueType (*.ttf)")
         if not f:
             return
-        def done(path):
+        _, build = self._build_task()
+        def done(result):
+            path = self._show_build_result(result)
             self.project.save()
             QMessageBox.information(self, "KuseFont", f"書き出しました:\n{path}")
 
-        self.run_bg(self.project.build, f, busy="フォントを書き出し中…", on_done=done, with_progress=True)
+        self.run_bg(build, f, busy="フォントを書き出し中…", on_done=done, with_progress=True)
 
     def _install(self):
         if not self._ready():
@@ -549,12 +620,16 @@ class MainWindow(QMainWindow):
         self._sync_settings()
         out = app_data_dir() / "output" / f"{self.project.family_name}.ttf"
 
-        def build():
-            path = self.project.build(out)
-            return winfont.install_user_font(path, self.project.family_name)
+        proj, build = self._build_task()
+        def install():
+            path, summary, warnings = build(out)
+            return winfont.install_user_font(path, proj.family_name), summary, warnings
 
-        self.run_bg(build, busy="インストール中…",
-                    on_done=lambda p: QMessageBox.information(self, "KuseFont", f"インストールしました（アプリの再起動が必要な場合があります）:\n{p}"))
+        def done(result):
+            p = self._show_build_result(result)
+            QMessageBox.information(self, "KuseFont", f"インストールしました（アプリの再起動が必要な場合があります）:\n{p}")
+
+        self.run_bg(install, busy="インストール中…", on_done=done)
 
     def closeEvent(self, e):
         try:

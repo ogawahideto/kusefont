@@ -31,7 +31,26 @@ class GlyphFrame:
     max_round: float = 0.04      # 角を丸める半径の上限（em 比）。線の半幅より小さくする
 
 
-class DisplacePen(FilterPen):
+class MappedPen(FilterPen):
+    """輪郭点と制御点に同じ座標変換を適用する。"""
+
+    def _m(self, pt):
+        raise NotImplementedError
+
+    def moveTo(self, pt):
+        self._outPen.moveTo(self._m(pt))
+
+    def lineTo(self, pt):
+        self._outPen.lineTo(self._m(pt))
+
+    def curveTo(self, *pts):
+        self._outPen.curveTo(*[self._m(p) for p in pts])
+
+    def qCurveTo(self, *pts):
+        self._outPen.qCurveTo(*[self._m(p) if p is not None else None for p in pts])
+
+
+class DisplacePen(MappedPen):
     """すべての点（制御点含む）を滑らかな変位場で動かす。
 
     同じ変位場で全点を動かすので、曲線の滑らかさは保たれる。
@@ -49,18 +68,6 @@ class DisplacePen(FilterPen):
         dx = self.amp * (math.sin(k * y + p[0]) + 0.5 * math.sin(2.3 * k * x + p[1]))
         dy = self.amp * (math.sin(k * x + p[2]) + 0.5 * math.sin(2.1 * k * y + p[3]))
         return (x + dx, y + dy)
-
-    def moveTo(self, pt):
-        self._outPen.moveTo(self._m(pt))
-
-    def lineTo(self, pt):
-        self._outPen.lineTo(self._m(pt))
-
-    def curveTo(self, *pts):
-        self._outPen.curveTo(*[self._m(p) for p in pts])
-
-    def qCurveTo(self, *pts):
-        self._outPen.qCurveTo(*[self._m(p) if p is not None else None for p in pts])
 
 
 def _offset(path: pathops.Path, delta: float, round_join: bool = False) -> pathops.Path:

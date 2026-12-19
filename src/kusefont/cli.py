@@ -102,7 +102,20 @@ def cmd_build(a) -> None:
     proj.charset = a.charset
     if a.spacing is not None:
         proj.letter_spacing = a.spacing
-    out = proj.build(a.out, _progress)
+    hooks = None
+    source = a.phone_hooks or a.phone_ends
+    if source:
+        from .hooks import PhoneEndings
+        if Path(source).resolve() == Path(a.out).resolve():
+            sys.exit("筆跡と出力には別のファイルを指定してください。")
+        try:
+            hooks = PhoneEndings.load(Path(source), hooks_only=bool(a.phone_hooks))
+        except (ValueError, OSError) as exc:
+            sys.exit(str(exc))
+    out = proj.build(a.out, _progress, phone_endings=hooks)
+    if hooks:
+        print(hooks.summary())
+        print("未適用（対応不明・範囲外など）", "".join(sorted(set(hooks.targets) - set(hooks.applied))) or "なし")
     proj.save()
     print(out)
 
@@ -149,6 +162,50 @@ def cmd_bench(a) -> None:
 
 def _norm(name: str) -> str:
     return "".join(ch for ch in name.lower() if ch.isalnum()).replace("knsw", "")
+
+
+def cmd_phone_stats(a) -> None:
+    from .io_utils import write_json
+    from .phone import analyze_phone, phone_sheet
+    from .strokes import KIND_LABELS, detect_endpoints, summarize
+    from .fonts import render_glyph
+
+    used = {Path(p).resolve() for p in [a.source, *a.compare]}
+    for dest in (a.out, a.sheet):
+        if dest:
+            path = Path(dest).resolve()
+            if path in used:
+                sys.exit("入力と各出力にはそれぞれ別のファイルを指定してください。")
+            used.add(path)
+    if a.sheet and Path(a.sheet).suffix.lower() != ".png":
+        sys.exit("確認シートの出力先には .png を指定してください。")
+    try:
+        traces = {}
+        report = analyze_phone(Path(a.source), traces=traces)
+    except (ValueError, OSError) as exc:
+        sys.exit(str(exc))
+
+    def fmt(value):
+        return "—" if value is None else f"{value:.3f}"
+
+    chars = sorted({row["char"] for row in report["strokes"]})
+    print(f"{len(chars)}字 {len(report['strokes'])}画　候補 / 件数 / 速度比 / はね角度（度） / 長さ（枠比）の中央値")
+    for kind, stat in report["stats"].items():
+        print(KIND_LABELS.get(kind, "保留"), stat["count"], fmt(stat["speed_ratio"]),
+              fmt(stat["hook_deg"]), fmt(stat["hook_len"]))
+    for path in a.compare:
+        faces = list_faces(path)
+        face = next((f for f in faces if f.style == "Regular"), None) or _face(path, 0)
+        cmap = face_cmap(face)
+        ends = [e for ch in chars if ord(ch) in cmap for e in detect_endpoints(render_glyph(face, ch))[0]]
+        stats = summarize(ends)
+        print(face.label, "画像の端点", stats.counts, "はね角度（度）", fmt(stats.hane_angle),
+              "長さ（em）", fmt(stats.hane_len), "はらい線幅比", fmt(stats.harai_taper))
+    if a.out:
+        write_json(a.out, report)
+    if a.sheet:
+        imwrite(a.sheet, phone_sheet(report, traces))
+        print(a.sheet)
 
 
 def cmd_strokes(a) -> None:
@@ -237,6 +294,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--charset", default="basic", help="basic / latin / kana / all / latin+kana / 任意の文字列")
     s.add_argument("--spacing", type=float, help="字間を広げる量（em 比。例: 0.08）")
     s.set_defaults(func=cmd_build)
+    endings = s.add_mutually_exclusive_group()
+    endings.add_argument("--phone-hooks", help="スマホ JSON から同じ字のはねを調整する（試験機能）")
+    endings.add_argument("--phone-ends", help="スマホ JSON からはねと、とめ・はらいの向きを調整する（試験機能）")
 
     s = sub.add_parser("bench", help="手書き風フォントを正解にして精度を測る")
     s.add_argument("targets", nargs="+", help="手本にする手書き風フォント")
@@ -246,6 +306,13 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--strength", type=float, default=1.0)
     s.add_argument("--blend", type=float, default=0.5)
     s.set_defaults(func=cmd_bench)
+
+    s = sub.add_parser("phone-stats", help="スマホの筆跡から終筆の候補を測る")
+    s.add_argument("source")
+    s.add_argument("--compare", nargs="+", default=[], help="同じ文字の端点を測るフォント")
+    s.add_argument("--out", help="画ごとの測定結果を保存する JSON")
+    s.add_argument("--sheet", help="筆跡に終筆候補と画番号を重ねた確認シート（PNG）")
+    s.set_defaults(func=cmd_phone_stats)
 
     s = sub.add_parser("strokes", help="とめ・はね・はらいの検出結果をシートに書き出す")
     s.add_argument("source", help="プロジェクトフォルダ、またはフォントファイル")

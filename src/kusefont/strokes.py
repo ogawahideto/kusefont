@@ -48,6 +48,8 @@ class Endpoint:
     hook_deg: float       # 端の直前の向きの変化（度）
     hook_len: float       # 向きが変わってから端までの長さ（em 比）
     body_width: float     # 胴体の線幅（em 比）
+    hook_vector: tuple[float, float] | None = None  # 折れから終点まで（右・下が正）
+    end_vector: tuple[float, float] | None = None  # 終点手前からの向き（右・下が正）
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -214,7 +216,19 @@ def detect_endpoints(binary: np.ndarray) -> tuple[list[Endpoint], np.ndarray]:
             kind = HARAI
         else:
             kind = TOME
-        out.append(Endpoint(e[1] / px, e[0] / px, kind, taper, hook, hook_len, body / px))
+        vector = tuple((hook_vec[::-1] / px).tolist()) if kind == HANE else None
+        end_vector = None
+        if kind in (TOME, HARAI):
+            # 分岐を越えて別の画を参照しない。終端から約 0.08 em の弦を使う。
+            for j in range(1, n):
+                if deg[path[j]] >= 3:
+                    break
+                delta = (pts[0] - pts[j]) / px
+                if np.linalg.norm(delta) >= .08:
+                    end_vector = tuple(delta[::-1].tolist())
+                    break
+        out.append(Endpoint(e[1] / px, e[0] / px, kind, taper, hook, hook_len, body / px,
+                            vector, end_vector))
     return out, skel
 
 

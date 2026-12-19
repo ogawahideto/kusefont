@@ -52,6 +52,21 @@ class FakeHand:
     perspective: float = 0.02
     noise: float = 6.0
     seed: int = 0
+    # スマホの終筆測定用（紙の合成には使わない）
+    end_speed_ratio: float = 1.0
+    hook_angle_deg: float = 0.0
+    hook_length: float = 0.1
+
+    def phone_stroke(self) -> list[list[float]]:
+        """下向きの直線に既知の折り返しを付け、最後の 20% だけ速度を変える。"""
+        length = 0.4 + self.hook_length
+        s = np.linspace(0, length, 101)
+        angle = np.deg2rad(self.hook_angle_deg)
+        tail = np.maximum(s - 0.4, 0)
+        t = np.minimum(s, 0.8 * length) + np.maximum(s - 0.8 * length, 0) / self.end_speed_ratio
+        return np.column_stack((0.5 + tail * np.sin(angle),
+                                0.2 + np.minimum(s, 0.4) + tail * np.cos(angle),
+                                np.round(t * 500))).tolist()
 
     @staticmethod
     def realistic(**overrides) -> "FakeHand":

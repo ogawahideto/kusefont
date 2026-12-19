@@ -107,3 +107,34 @@ def bench(target: FontFace, base: FontFace, chars: str = config.TEMPLATE_CHARS,
         fw_after = sidebearing_error(target, generated, chars, fullwidth=True)
     return BenchResult(target.family, before[0], after[0], before[1], after[1], sb_before, sb_after,
                        c_before, c_after, fw_before, fw_after)
+
+
+def track_tip(before: np.ndarray, after: np.ndarray, x: float, y: float) -> tuple[float, float, float] | None:
+    """元の終点 (em 比) 周辺の濃淡を追跡し、右・下方向の移動量 (em) と相関を返す。
+
+    変形後に骨格の端点が消えても測れる。探索範囲の端や相関が低い場合は保留する。
+    """
+    import cv2
+
+    if before.ndim != 2 or before.shape != after.shape or before.shape[0] != before.shape[1]:
+        raise ValueError("同じ大きさの正方形の字形画像を指定してください。")
+    px = before.shape[0]
+    radius, search = max(3, round(.08 * px)), max(2, round(.045 * px))
+    cx, cy = round(x * px), round(y * px)
+    if not (0 <= cx < px and 0 <= cy < px):
+        return None
+
+    def patch(image, r):
+        pad = np.pad(image.astype(np.float32), r)
+        return pad[cy:cy+2*r+1, cx:cx+2*r+1]
+
+    tip = patch(before, radius)
+    if not np.ptp(tip):
+        return None
+    scores = cv2.matchTemplate(patch(after, radius + search), tip, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (u, v) = cv2.minMaxLoc(scores)
+    dx, dy = u - search, v - search
+    if score < .8 or max(abs(dx), abs(dy)) == search:
+        return None
+    return dx / px, dy / px, score
+
