@@ -218,6 +218,34 @@ def test_fullwidth_size_normalized(jp_face, tmp_path):
         _ink_height(jp_face, "東"), abs=2)
 
 
+def test_set_global_shifts_per_script_and_per_char(jp_face, tmp_path):
+    """GUI で全体値を変えると、字種別・文字別の値があっても出力に効く（比や差は保たれる）。"""
+    from dataclasses import replace as replace_params
+
+    from kusefont import scripts as S
+    from kusefont.fonts import FontFace
+    g = StyleParams(size_scale=0.8, slant_deg=2.0)
+    est = StyleEstimate(g, per_char={"あ": replace_params(g, size_scale=0.7, slant_deg=5.0)},
+                        per_script={S.HIRAGANA: replace_params(g, size_scale=0.72),
+                                    S.KANJI: replace_params(g, size_scale=0.88)})
+    est.set_global(replace_params(g, size_scale=0.96, slant_deg=6.0))
+    assert est.per_script[S.HIRAGANA].size_scale == pytest.approx(0.72 * 1.2)
+    assert est.per_script[S.KANJI].size_scale == pytest.approx(0.88 * 1.2)
+    assert est.per_script[S.HIRAGANA].slant_deg == pytest.approx(6.0)
+    assert est.per_char["あ"].size_scale == pytest.approx(0.7 * 1.2)
+    assert est.per_char["あ"].slant_deg == pytest.approx(9.0)
+    assert est.global_params.size_scale == pytest.approx(0.96)
+    # 実際に書き出したフォントでも字面が大きくなる
+    a = build_font(jp_face, StyleEstimate(StyleParams(), per_script={S.KANJI: StyleParams(size_scale=0.8)}),
+                   tmp_path / "a.ttf", "SetA", charset="東")
+    e = StyleEstimate(StyleParams(), per_script={S.KANJI: StyleParams(size_scale=0.8)})
+    e.set_global(StyleParams(size_scale=1.1))
+    b = build_font(jp_face, e, tmp_path / "b.ttf", "SetB", charset="東")
+    ha = _ink_height(FontFace(str(a), 0, "SetA", "", True), "東")
+    hb = _ink_height(FontFace(str(b), 0, "SetB", "", True), "東")
+    assert hb / ha == pytest.approx(1.1, abs=0.04)
+
+
 def test_font_reference_keeps_absolute_size(jp_face):
     """手本がフォントなら em に対する大きさに意味があるので、大きさの補正はしない。"""
     from kusefont.fonts import glyph_metrics

@@ -25,6 +25,10 @@ LIMITS = {
 }
 
 
+# 倍率として扱うパラメータ（変化を比で伝える。それ以外は差で伝える）
+_RATIO_PARAMS = {"width_scale", "size_scale"}
+
+
 @dataclass
 class StyleParams:
     slant_deg: float = 0.0       # 水平シアー（正 = 右傾き）
@@ -92,6 +96,29 @@ class StyleEstimate:
     # （送り幅を詰めるのと字面と字間の比は同じで、縦書きや行の字送りの前提も崩れない）。
     # 手本がフォントのときは em に対する大きさに意味があるので 1.0（補正しない）。
     size_reference: float = 1.0
+
+    def set_global(self, new: StyleParams) -> None:
+        """全体値を new に変え、その変化分を字種別・文字別の値にも同じだけ加える（GUI のスライダー用）。
+
+        字種別・文字別の値があると全体値は使われないので、全体値だけを書き換えても出力が変わらない。
+        倍率（横幅・大きさ）は比を掛け、それ以外は差を足す。字種間・文字間の違いはそのまま残る。
+        範囲の制限（LIMITS）はかけない。全体値の範囲は GUI 側で制限していて、ここで丸めると字種間の比が崩れる。
+        """
+        old = self.global_params
+
+        def shift(p: StyleParams) -> StyleParams:
+            kw = {}
+            for f in fields(StyleParams):
+                a, b, v = getattr(old, f.name), getattr(new, f.name), getattr(p, f.name)
+                if f.name in _RATIO_PARAMS:
+                    kw[f.name] = v * (b / a) if a else v
+                else:
+                    kw[f.name] = v + (b - a)
+            return StyleParams(**kw)
+
+        self.per_script = {s: shift(p) for s, p in self.per_script.items()}
+        self.per_char = {c: shift(p) for c, p in self.per_char.items()}
+        self.global_params = new
 
     def params_for(self, ch: str | None) -> StyleParams:
         """その文字に適用する「字種レベル」のパラメータ（文字ごとの癖は含まない）。"""

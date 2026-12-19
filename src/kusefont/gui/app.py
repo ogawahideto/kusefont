@@ -357,7 +357,7 @@ class MainWindow(QMainWindow):
             self.match_table.selectRow(0)  # 一番近いものを選んでおく（変えたければ別の行を選ぶ）
 
         self.run_bg(self.project.suggest_bases, [self.font_dir.text()], on_done=done, with_progress=True,
-                    busy="各候補に癖を適用して比べています（候補 30 個で 30 秒前後）…")
+                    busy="各候補に癖を適用して比べています（候補 1 個あたり 4 秒ほど。36 個で 2〜3 分）…")
 
     def _match_selected(self):
         rows = {i.row() for i in self.match_table.selectedItems()}
@@ -408,6 +408,8 @@ class MainWindow(QMainWindow):
             box.valueChanged.connect(self._params_edited)
             self.param_boxes[f.name] = box
             left.addRow(PARAM_LABELS[f.name], box)
+        self.param_boxes["size_scale"].setToolTip(
+            "1.0 = ベースフォントと同じ大きさ（全角字）。記入枠に対して小さく書いた分は自動で補正済み")
 
         self.strength = self._slider(0, 150, 100)
         left.addRow("癖の強さ（%）", self.strength)
@@ -457,7 +459,7 @@ class MainWindow(QMainWindow):
         p = est.global_params if est else StyleParams()
         for name, box in self.param_boxes.items():
             box.blockSignals(True)
-            box.setValue(getattr(p, name))
+            box.setValue(self._to_display(name, getattr(p, name)))
             box.blockSignals(False)
         self.strength.setValue(int(self.project.strength * 100))
         self.blend.setValue(int(self.project.per_char_blend * 100))
@@ -470,8 +472,21 @@ class MainWindow(QMainWindow):
     def _params_edited(self):
         if self.project.estimate is None:
             self.project.estimate = StyleEstimate(StyleParams())
-        self.project.estimate.global_params = StyleParams(
-            **{n: b.value() for n, b in self.param_boxes.items()})
+        # 字種別・文字別の値にも同じ変化を加える（全体値だけ変えても、それらがある字には効かないため）
+        self.project.estimate.set_global(StyleParams(
+            **{n: self._from_display(n, b.value()) for n, b in self.param_boxes.items()}))
+
+    # 「大きさ」は全角字の大きさの基準（size_reference）で割った相対値で表示する。
+    # 書き出し時に size_reference で割るので、1.0 がベースと同じ大きさになる
+    def _size_ref(self) -> float:
+        est = self.project.estimate
+        return est.size_reference if est and est.size_reference > 0 else 1.0
+
+    def _to_display(self, name: str, v: float) -> float:
+        return v / self._size_ref() if name == "size_scale" else v
+
+    def _from_display(self, name: str, v: float) -> float:
+        return v * self._size_ref() if name == "size_scale" else v
 
     def _sync_settings(self):
         self.project.strength = self.strength.value() / 100

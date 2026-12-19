@@ -112,7 +112,7 @@ class Project:
                       progress=None) -> list[matching.MatchResult]:
         """フォントフォルダの OFL フォントから、書き手に合うベースを近い順に返す。
 
-        quick=False（既定）なら全候補に実際に癖を適用して比べる（候補 30 個で 30 秒前後）。
+        quick=False（既定）なら全候補に実際に癖を適用して比べる（候補 1 個あたり 4 秒ほど。get_fonts.ps1 の 36 個で 2〜3 分）。
         quick=True なら静的特徴だけで並べる（数秒。精度は落ちる）。
         """
         candidates = [f for f in discover_fonts(font_dirs) if suits_japanese(f)]
