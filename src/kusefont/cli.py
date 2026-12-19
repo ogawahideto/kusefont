@@ -112,7 +112,12 @@ def cmd_build(a) -> None:
             hooks = PhoneEndings.load(Path(source), hooks_only=bool(a.phone_hooks))
         except (ValueError, OSError) as exc:
             sys.exit(str(exc))
-    out = proj.build(a.out, _progress, phone_endings=hooks)
+    directions = proj.direction_profile() if a.directions else None
+    if directions:
+        from .directions import describe
+        print(describe(directions, a.directions == "both"))
+    out = proj.build(a.out, _progress, phone_endings=hooks,
+                     directions=directions, direction_width=a.directions == "both")
     if hooks:
         print(hooks.summary())
         print("未適用（対応不明・範囲外など）", "".join(sorted(set(hooks.targets) - set(hooks.applied))) or "なし")
@@ -149,7 +154,7 @@ def cmd_bench(a) -> None:
             proj.import_font(target)
             base = choose_base(proj.glyphs, cands, proj.sidebearings)[0].face
             print(f"[{target.family}] 自動選定したベース: {base.label}")
-        r = bench(target, base, strength=a.strength, per_char_blend=a.blend)
+        r = bench(target, base, strength=a.strength, per_char_blend=a.blend, directions=a.directions)
         results.append(r)
         print(r.line())
     if results:
@@ -162,6 +167,29 @@ def cmd_bench(a) -> None:
 
 def _norm(name: str) -> str:
     return "".join(ch for ch in name.lower() if ch.isalnum()).replace("knsw", "")
+
+
+def cmd_holdout(a) -> None:
+    from .evaluate import holdout
+
+    proj = _project(a.project)
+    if not 1 <= a.runs <= 100:
+        sys.exit("分割回数は 1〜100 の範囲で指定してください。")
+    scores = []
+    for seed in range(a.seed, a.seed + a.runs):
+        try:
+            r = holdout(proj, a.count, seed, include_width=a.directions == "both")
+        except ValueError as exc:
+            sys.exit(str(exc))
+        if not scores:
+            print(f'{r["base"]}  推定 {r["train"]}字  評価 {a.count}字（字面を正規化）')
+        before, after = r["normal"], r["directional"]
+        values = [before["iou"], after["iou"], before["chamfer"], after["chamfer"]]
+        scores.append(values)
+        print(f'{seed} {r["test"]}  重なり {values[0]:.5f} → {values[1]:.5f}'
+              f'  輪郭距離 {values[2]:.5f} → {values[3]:.5f}')
+    a0, a1, d0, d1 = np.mean(scores, axis=0)
+    print(f"平均　重なり {a0:.5f} → {a1:.5f}  輪郭距離 {d0:.5f} → {d1:.5f}")
 
 
 def cmd_phone_stats(a) -> None:
@@ -297,6 +325,8 @@ def main(argv: list[str] | None = None) -> None:
     endings = s.add_mutually_exclusive_group()
     endings.add_argument("--phone-hooks", help="スマホ JSON から同じ字のはねを調整する（試験機能）")
     endings.add_argument("--phone-ends", help="スマホ JSON からはねと、とめ・はらいの向きを調整する（試験機能）")
+    s.add_argument("--directions", choices=["angles", "both"],
+                   help="全角字の画の向き別に角度を補正。both は線幅も補正（紙向け）")
 
     s = sub.add_parser("bench", help="手書き風フォントを正解にして精度を測る")
     s.add_argument("targets", nargs="+", help="手本にする手書き風フォント")
@@ -305,7 +335,16 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--index", type=int, default=0)
     s.add_argument("--strength", type=float, default=1.0)
     s.add_argument("--blend", type=float, default=0.5)
+    s.add_argument("--directions", choices=["angles", "both"], help="向き別に角度のみ、または角度と線幅を補正")
     s.set_defaults(func=cmd_bench)
+
+    s = sub.add_parser("holdout", help="手本の一部を取り置き、向き別の補正を未記入字で評価する")
+    s.add_argument("project", help="ベース指定済みのプロジェクト")
+    s.add_argument("--count", type=int, default=9, help="評価に使う字数")
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--runs", type=int, default=1, help="分割回数")
+    s.add_argument("--directions", choices=["angles", "both"], default="angles")
+    s.set_defaults(func=cmd_holdout)
 
     s = sub.add_parser("phone-stats", help="スマホの筆跡から終筆の候補を測る")
     s.add_argument("source")

@@ -47,6 +47,8 @@ def build_font(
     progress: ProgressFn | None = None,
     letter_spacing: float = 0.0,
     phone_endings=None,
+    directions=None,
+    direction_width: bool = False,
 ) -> Path:
     src = open_face(base)
     _check_family_name(base.family, family_name)
@@ -101,10 +103,14 @@ def build_font(
             src_bounds = path.bounds
             path = transform_path(path, params, frame, name)
             apply_ends = phone_endings is not None and ch in phone_endings.targets
-            if apply_ends:
+            if apply_ends or directions is not None:
                 # 字全体の中心や丸め処理に終筆の変更を波及させない。
                 x0, y0, x1, y1 = src_bounds
                 affine = affine_for(params, frame, ((x0+x1)/2, (y0+y1)/2))
+            if directions is not None and strength > 0 and not is_proportional(frame):
+                from .directions import adjust
+                from .fonts import render_glyph
+                path = adjust(path, render_glyph(base, ch), frame, affine, directions, strength, direction_width)
             if apply_ends:
                 path = phone_endings.apply(ch, path, base, frame, estimate.size_reference, strength, affine)
             if is_proportional(frame):

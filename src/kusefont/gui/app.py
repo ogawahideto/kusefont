@@ -454,9 +454,18 @@ class MainWindow(QMainWindow):
         options.addWidget(self.end_mode)
         options.addWidget(self.end_label, 1)
         right.addLayout(options)
+        self.direction_mode = QComboBox()
+        self.direction_mode.addItems(["向き別の補正なし", "角度のみ（スマホ向け）", "角度と線幅（紙向け）"])
+        self.direction_mode.setToolTip("手本とベースで対応する直線を測り、未記入字を含む全角字に反映します。")
+        direction_row = QHBoxLayout()
+        direction_row.addWidget(QLabel("画の向き（試験）"))
+        direction_row.addWidget(self.direction_mode)
+        direction_row.addStretch()
+        right.addLayout(direction_row)
         self.end_result = QLabel()
         self.end_result.setWordWrap(True)
         self.end_mode.currentIndexChanged.connect(lambda _: self.end_result.clear())
+        self.direction_mode.currentIndexChanged.connect(lambda _: self.end_result.clear())
         right.addWidget(self.end_result)
         self.preview = QLabel("（プレビュー）")
         self.preview.setAlignment(Qt.AlignTop | Qt.AlignLeft)
@@ -522,6 +531,7 @@ class MainWindow(QMainWindow):
         self.project.family_name = self.family.text().strip() or "MyHand"
 
     def _clear_endings(self):
+        self.direction_mode.setCurrentIndex(0)
         self.end_source = None
         self.end_mode.setCurrentIndex(0)
         self.end_mode.setEnabled(False)
@@ -549,6 +559,7 @@ class MainWindow(QMainWindow):
         from dataclasses import replace
 
         mode, source = self.end_mode.currentIndex(), self.end_source
+        direction_mode = self.direction_mode.currentIndex()
         proj = replace(self.project)
         self.end_result.clear()
 
@@ -558,8 +569,13 @@ class MainWindow(QMainWindow):
                 if Path(out).resolve() == source.resolve():
                     raise ValueError("スマホの筆跡と出力先は別のファイルにしてください。")
                 endings = PhoneEndings.load(source, hooks_only=mode == 1)
-            path = proj.build(out, progress, phone_endings=endings)
+            directions = proj.direction_profile() if direction_mode else None
+            path = proj.build(out, progress, phone_endings=endings, directions=directions,
+                              direction_width=direction_mode == 2)
             summary = [endings.summary()] if endings else []
+            if directions:
+                from ..directions import describe
+                summary.append(describe(directions, direction_mode == 2))
             return path, "\n".join(summary), proj.warnings
 
         return proj, build

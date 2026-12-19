@@ -87,7 +87,8 @@ def compare_fonts(target: FontFace, other: FontFace, chars: str) -> tuple[float,
 
 
 def bench(target: FontFace, base: FontFace, chars: str = config.TEMPLATE_CHARS,
-          strength: float = 1.0, per_char_blend: float = 0.5) -> BenchResult:
+          strength: float = 1.0, per_char_blend: float = 0.5,
+          directions: str | None = None) -> BenchResult:
     chars = "".join(c for c in chars if has_glyph(target, c) and has_glyph(base, c))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         proj = Project(Path(d) / "proj", family_name="KuseBench", charset=chars,
@@ -95,7 +96,8 @@ def bench(target: FontFace, base: FontFace, chars: str = config.TEMPLATE_CHARS,
         proj.import_font(target, chars)
         proj.base = base
         proj.analyze()
-        out = proj.build(Path(d) / "bench.ttf")
+        stats = proj.direction_profile() if directions else None
+        out = proj.build(Path(d) / "bench.ttf", directions=stats, direction_width=directions == "both")
         generated = list_faces(out)[0]
         before = compare_fonts(target, base, chars)
         after = compare_fonts(target, generated, chars)
@@ -138,3 +140,60 @@ def track_tip(before: np.ndarray, after: np.ndarray, x: float, y: float) -> tupl
         return None
     return dx / px, dy / px, score
 
+
+def contour_distance(a: np.ndarray, b: np.ndarray) -> float:
+    """輪郭から相手側の最近傍輪郭までの平均距離を双方向で平均する（画像の一辺比）。"""
+    import cv2
+
+    if a.shape != b.shape or a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError("同じ大きさの正方形の字形画像を指定してください。")
+
+    def edge(img):
+        mask = (img > 0).astype(np.uint8)
+        inside = cv2.erode(mask, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        return mask != inside
+
+    u, v = edge(a), edge(b)
+    if not u.any() or not v.any():
+        return float(u.any() != v.any())
+
+    def distance(x, y):
+        dt = cv2.distanceTransform((~y).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        return float(dt[x].mean())
+
+    return (distance(u, v) + distance(v, u)) / (2 * len(a))
+
+
+def holdout(project: Project, count: int = 9, seed: int = 0, include_width: bool = False) -> dict:
+    """ベースを固定して手本の一部を取り置き、残りの字だけで癖を推定し直す。"""
+    from .features import normalize_shape
+
+    if not project.base:
+        raise ValueError("ベースを指定したプロジェクトが必要です。")
+    chars = sorted(c for c in project.glyphs if has_glyph(project.base, c))
+    if not 0 < count < len(chars):
+        raise ValueError("評価字数は 1 以上、利用できる手本の字数未満にしてください。")
+    test = "".join(sorted(np.random.default_rng(seed).choice(chars, count, replace=False)))
+    train = {c: project.glyphs[c] for c in chars if c not in test}
+    result = {"seed": seed, "train": len(train), "test": test, "base": project.base.label}
+
+    def normalized(image):
+        return normalize_shape(image, 192) >= .5
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        p = Project(Path(d), glyphs=train, base=project.base, charset=test, family_name="KuseHoldout",
+                    sidebearings={c: project.sidebearings[c] for c in train if c in project.sidebearings},
+                    per_char_blend=project.per_char_blend)
+        p.analyze()
+        result["profile"] = p.direction_profile()
+        for mode, stats in (("normal", None), ("directional", result["profile"])):
+            output = p.build(Path(d) / f"{mode}.ttf", directions=stats, direction_width=include_width)
+            face = list_faces(output)[0]
+            scores = []
+            for ch in test:
+                a = normalized(project.glyphs[ch])
+                b = normalized(render_glyph(face, ch))
+                scores.append((_iou(a, b), contour_distance(a, b)))
+            iou, chamfer = np.mean(scores, axis=0)
+            result[mode] = {"iou": float(iou), "chamfer": float(chamfer)}
+    return result

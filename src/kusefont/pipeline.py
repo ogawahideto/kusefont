@@ -130,14 +130,22 @@ class Project:
         self.estimate = estimate_style(self.glyphs, self.base, sb or None)
         return self.estimate
 
-    def build(self, out_path: str | Path, progress=None, *, phone_endings=None) -> Path:
+    def direction_profile(self):
+        from .directions import profile
+
+        if self.base is None or self.estimate is None:
+            raise ValueError("先に解析を実行してください。")
+        return profile(self.glyphs, self.base, self.estimate, self.per_char_blend)
+
+    def build(self, out_path: str | Path, progress=None, *, phone_endings=None,
+              directions=None, direction_width=False) -> Path:
         if self.base is None or self.estimate is None:
             raise ValueError("先に解析を実行してください。")
         from . import transform
 
         out = build_font(self.base, self.estimate, out_path, self.family_name, self.charset,
                          self.strength, self.per_char_blend, progress, self.letter_spacing,
-                         phone_endings=phone_endings)
+                         phone_endings=phone_endings, directions=directions, direction_width=direction_width)
         n_fail = len(transform.OFFSET_FAILURES)
         self.warnings = [f"{n_fail} 箇所で輪郭の加工に失敗し、元の形のまま残しました"] if n_fail else []
         return out

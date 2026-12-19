@@ -56,6 +56,21 @@ class FakeHand:
     end_speed_ratio: float = 1.0
     hook_angle_deg: float = 0.0
     hook_length: float = 0.1
+    # 横・左払い・縦・右払いの順。向き別の合成直線の往復テスト用。
+    direction_angles: tuple[float, ...] = (0., 0., 0., 0.)
+    direction_widths: tuple[float, ...] = (.05, .05, .05, .05)
+
+    def direction_sample(self, group: int, px: int = 384) -> np.ndarray:
+        """既知の角度と太さの直線。realistic では字ごとの回転と線のうねりを加える。"""
+        rng = _char_rng(self, str(group))
+        angle = math.radians(group*45 + self.direction_angles[group] + rng.normal(0, self.char_rotate_sd))
+        vector = np.array([math.cos(angle), -math.sin(angle)]) * px * .36
+        image = np.zeros((px, px), np.uint8)
+        cv2.line(image, tuple(np.rint(px/2 - vector).astype(int)), tuple(np.rint(px/2 + vector).astype(int)),
+                 255, max(1, round(self.direction_widths[group]*px)))
+        if self.elastic_amp:
+            image = _elastic(image, rng, self.elastic_amp * px, self.elastic_scale * px)
+        return np.where(image >= 128, 255, 0).astype(np.uint8)
 
     def phone_stroke(self) -> list[list[float]]:
         """下向きの直線に既知の折り返しを付け、最後の 20% だけ速度を変える。"""
