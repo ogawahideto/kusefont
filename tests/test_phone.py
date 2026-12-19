@@ -168,3 +168,65 @@ def test_terminal_direction_and_ambiguous_match(monkeypatch, kind):
     assert np.linalg.norm(np.subtract(result.points[2], result.points[3])) == pytest.approx(60)
     targets.append(targets[0])
     assert adjust.apply(*args) is path
+
+
+def test_compare_labels():
+    from kusefont.phone import compare_labels
+
+    kinds = ["tome", "harai", "unknown", "hane", "tome"]
+    report = {"strokes": [dict(char="字", stroke=n, kind=k) for n, k in enumerate(kinds, 1)]
+              + [dict(char="外", stroke=1, kind="tome")]}
+    check = compare_labels(report, {"字": ["tome", "tome", "harai", "hane", None]})
+    assert check["total"] == 4
+    assert check["matrix"]["tome"] == {"tome": 1, "hane": 0, "harai": 1, "unknown": 0}
+    assert check["agreement"] == pytest.approx(2 / 3)
+    assert check["coverage"] == pytest.approx(3 / 4)
+    assert check["per_kind"]["harai"]["recall"] == 0
+    assert check["per_kind"]["hane"]["precision"] == 1
+    assert [(m["stroke"], m["truth"], m["detected"]) for m in check["mismatches"]] == \
+        [(2, "tome", "harai"), (3, "harai", "unknown")]
+    # 正解ファイルより画数が多い字は数えて除外する
+    assert compare_labels(report, {"字": ["tome"]})["missing"] == 4
+
+
+@pytest.mark.parametrize("doc", [{"format": "kusefont-phone", "labels": {}},
+                                 {"format": "kusefont-phone-labels", "labels": {"字": ["とめ"]}},
+                                 {"format": "kusefont-phone-labels", "labels": {"二字": ["tome"]}}])
+def test_bad_labels(tmp_path, doc):
+    from kusefont.phone import load_labels
+
+    path = tmp_path / "正解.json"
+    write_json(path, doc)
+    with pytest.raises(ValueError):
+        load_labels(path)
+
+
+def test_labels_cli(tmp_path, capsys):
+    from kusefont.cli import main
+    from kusefont.io_utils import read_json
+
+    source, labels, out = tmp_path / "入力.json", tmp_path / "正解.json", tmp_path / "測定.json"
+    stroke = FakeHand(end_speed_ratio=0.4).phone_stroke()
+    write_json(source, {"format": "kusefont-phone", "chars": {"い": {"strokes": [stroke, stroke]}}})
+    write_json(labels, {"format": "kusefont-phone-labels", "labels": {"い": ["tome", "harai"]}})
+    main(["phone-stats", str(source), "--labels", str(labels), "--out", str(out),
+          "--sheet", str(tmp_path / "結果.png")])
+    assert "い2（はらい→とめ）" in capsys.readouterr().out
+    assert read_json(out)["labels"]["agreement"] == pytest.approx(0.5)
+    with pytest.raises(SystemExit):
+        main(["phone-stats", str(source), "--labels", str(labels), "--out", str(labels)])
+
+
+def test_sample_labels_match_strokes():
+    """同梱の正解の下書きが、スマホのサンプルと字・画数で対応していること。"""
+    from pathlib import Path
+
+    from kusefont.io_utils import read_json
+    from kusefont.phone import load_labels
+
+    root = Path(__file__).resolve().parents[1] / "samples"
+    if not (root / "phone_20261218_labels.json").exists() or not (root / "phone_20261218.json").exists():
+        pytest.skip("samples にスマホのサンプルと正解がありません（git 管理外）")
+    labels = load_labels(root / "phone_20261218_labels.json")
+    chars = read_json(root / "phone_20261218.json")["chars"]
+    assert {ch: len(v) for ch, v in labels.items()} == {ch: len(v["strokes"]) for ch, v in chars.items()}

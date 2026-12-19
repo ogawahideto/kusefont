@@ -96,8 +96,70 @@ def analyze_phone(path: Path, *, traces: dict | None = None) -> dict:
     return {"stats": stats, "strokes": rows}
 
 
-def phone_sheet(report: dict, traces: dict) -> np.ndarray:
-    """記入順に筆跡を並べ、終点に画番号を付ける。戻り値は BGR。"""
+LABEL_KINDS = (TOME, HANE, HARAI)
+
+
+def load_labels(path: Path) -> dict[str, list]:
+    """目視で付けた終筆の正解を読む。
+
+    形式は {"format": "kusefont-phone-labels", "labels": {"い": ["hane", "tome"], ...}}。
+    画番号の順に並べ、迷った画は null にする（評価から外す）。
+    """
+    doc = read_json(path)
+    if not isinstance(doc, dict) or doc.get("format") != "kusefont-phone-labels" \
+            or not isinstance(doc.get("labels"), dict):
+        raise ValueError("終筆の正解ファイル（kusefont-phone-labels）を指定してください。")
+    labels = {}
+    for ch, kinds in doc["labels"].items():
+        if len(ch) != 1 or not isinstance(kinds, list) \
+                or any(k is not None and k not in LABEL_KINDS for k in kinds):
+            raise ValueError(f"「{ch}」の正解が不正です。tome / hane / harai / null で指定してください。")
+        labels[ch] = kinds
+    return labels
+
+
+def compare_labels(report: dict, labels: dict[str, list]) -> dict:
+    """判定と正解の対応表を作る。保留は外さずに数え、誤りとは分けて示す。
+
+    matrix[正解][判定] が画数。agreement は保留を除いた一致率、coverage は保留でない割合。
+    """
+    columns = (*LABEL_KINDS, "unknown")
+    matrix = {k: dict.fromkeys(columns, 0) for k in LABEL_KINDS}
+    mismatches, missing = [], 0
+    for row in report["strokes"]:
+        kinds = labels.get(row["char"])
+        if kinds is None:
+            continue
+        if row["stroke"] > len(kinds):
+            missing += 1
+            continue
+        truth = kinds[row["stroke"] - 1]
+        if truth is None:
+            continue
+        matrix[truth][row["kind"]] += 1
+        if row["kind"] != truth:
+            mismatches.append(dict(char=row["char"], stroke=row["stroke"], truth=truth, detected=row["kind"]))
+    total = sum(sum(r.values()) for r in matrix.values())
+    decided = total - sum(r["unknown"] for r in matrix.values())
+    correct = sum(matrix[k][k] for k in LABEL_KINDS)
+
+    def rate(num, den):
+        return num / den if den else None
+
+    per_kind = {}
+    for k in LABEL_KINDS:
+        detected = sum(matrix[t][k] for t in LABEL_KINDS)
+        per_kind[k] = dict(truth=sum(matrix[k].values()), detected=detected,
+                           precision=rate(matrix[k][k], detected), recall=rate(matrix[k][k], sum(matrix[k].values())))
+    return dict(total=total, agreement=rate(correct, decided), coverage=rate(decided, total),
+                matrix=matrix, per_kind=per_kind, mismatches=mismatches, missing=missing)
+
+
+def phone_sheet(report: dict, traces: dict, mismatches: list | None = None) -> np.ndarray:
+    """記入順に筆跡を並べ、終点に画番号を付ける。戻り値は BGR。
+
+    mismatches（compare_labels の結果）を渡すと、正解と違う画の番号を黒い輪で囲み、正解の種類を添える。
+    """
     from PIL import Image, ImageDraw, ImageFont
 
     from .fonts import system_label_font_path
@@ -106,7 +168,8 @@ def phone_sheet(report: dict, traces: dict) -> np.ndarray:
     groups = {}
     for row in report["strokes"]:
         groups.setdefault(row["char"], []).append(row)
-    cols, cell, head = 7, 240, 104
+    cols, cell = 7, 240
+    head = 104 if mismatches is None else 130
     height = head + ((len(groups) + cols - 1) // cols) * cell
     sheet = Image.new("RGB", (cols * cell, height), "#eef2f6")
     draw = ImageDraw.Draw(sheet)
@@ -120,7 +183,10 @@ def phone_sheet(report: dict, traces: dict) -> np.ndarray:
     colors = {k: v[::-1] for k, v in KIND_COLORS.items()}
     colors["unknown"] = (115, 117, 133)
     draw.text((20, 10), f"終筆の候補　{len(groups)}字・{len(report['strokes'])}画", ink, title)
+    wrong = {(m["char"], m["stroke"]): m["truth"] for m in mismatches or []}
     draw.text((20, 57), "丸の数字は画番号。薄い線は筆跡。", ink, label)
+    if mismatches is not None:
+        draw.text((20, 88), f"黒い輪は正解と違う画（{len(wrong)}画）。添え字は正解の種類。", ink, label)
     for i, (kind, stat) in enumerate(report["stats"].items()):
         x = 660 + 240 * i
         draw.ellipse((x, 42, x + 25, 67), fill=colors[kind])
@@ -164,4 +230,7 @@ def phone_sheet(report: dict, traces: dict) -> np.ndarray:
             draw.ellipse((u - 4, v - 4, u + 4, v + 4), fill=color)
             draw.ellipse((a - 12, b - 12, a + 12, b + 12), fill=color)
             draw.text((a, b), str(n), "white", number, anchor="mm")
+            if (ch, n) in wrong:
+                draw.ellipse((a - 15, b - 15, a + 15, b + 15), outline="black", width=3)
+                draw.text((a + 16, b - 2), KIND_LABELS[wrong[ch, n]], "black", number, anchor="lm")
     return np.asarray(sheet)[:, :, ::-1].copy()

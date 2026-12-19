@@ -194,11 +194,11 @@ def cmd_holdout(a) -> None:
 
 def cmd_phone_stats(a) -> None:
     from .io_utils import write_json
-    from .phone import analyze_phone, phone_sheet
+    from .phone import analyze_phone, compare_labels, load_labels, phone_sheet
     from .strokes import KIND_LABELS, detect_endpoints, summarize
     from .fonts import render_glyph
 
-    used = {Path(p).resolve() for p in [a.source, *a.compare]}
+    used = {Path(p).resolve() for p in [a.source, *a.compare, *([a.labels] if a.labels else [])]}
     for dest in (a.out, a.sheet):
         if dest:
             path = Path(dest).resolve()
@@ -210,6 +210,7 @@ def cmd_phone_stats(a) -> None:
     try:
         traces = {}
         report = analyze_phone(Path(a.source), traces=traces)
+        labels = load_labels(Path(a.labels)) if a.labels else None
     except (ValueError, OSError) as exc:
         sys.exit(str(exc))
 
@@ -229,11 +230,34 @@ def cmd_phone_stats(a) -> None:
         stats = summarize(ends)
         print(face.label, "画像の端点", stats.counts, "はね角度（度）", fmt(stats.hane_angle),
               "長さ（em）", fmt(stats.hane_len), "はらい線幅比", fmt(stats.harai_taper))
+    check = None
+    if labels is not None:
+        check = report["labels"] = compare_labels(report, labels)
+        _print_label_check(check)
     if a.out:
         write_json(a.out, report)
     if a.sheet:
-        imwrite(a.sheet, phone_sheet(report, traces))
+        imwrite(a.sheet, phone_sheet(report, traces, check and check["mismatches"]))
         print(a.sheet)
+
+
+def _print_label_check(check: dict) -> None:
+    from .strokes import KIND_LABELS
+
+    def pct(value):
+        return "—" if value is None else f"{value:.0%}"
+
+    names = {**KIND_LABELS, "unknown": "保留"}
+    print(f"正解との比較　{check['total']}画　一致率 {pct(check['agreement'])}（保留を除く）"
+          f"　判定できた割合 {pct(check['coverage'])}")
+    print("正解＼判定", *(names[k] for k in next(iter(check["matrix"].values()))), "　適合率 再現率")
+    for truth, row in check["matrix"].items():
+        stat = check["per_kind"][truth]
+        print(f"{names[truth]:　<5}", *row.values(), f"　{pct(stat['precision'])} {pct(stat['recall'])}")
+    if check["missing"]:
+        print(f"正解ファイルより画数が多い字があります（{check['missing']}画を除外）")
+    wrong = [f"{m['char']}{m['stroke']}（{names[m['truth']]}→{names[m['detected']]}）" for m in check["mismatches"]]
+    print("違い", "、".join(wrong) or "なし")
 
 
 def cmd_strokes(a) -> None:
@@ -351,6 +375,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--compare", nargs="+", default=[], help="同じ文字の端点を測るフォント")
     s.add_argument("--out", help="画ごとの測定結果を保存する JSON")
     s.add_argument("--sheet", help="筆跡に終筆候補と画番号を重ねた確認シート（PNG）")
+    s.add_argument("--labels", help="目視で付けた終筆の正解（JSON）。判定との一致を表にする")
     s.set_defaults(func=cmd_phone_stats)
 
     s = sub.add_parser("strokes", help="とめ・はね・はらいの検出結果をシートに書き出す")
