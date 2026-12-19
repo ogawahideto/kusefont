@@ -73,7 +73,19 @@ class Project:
 
     # --- 処理 ------------------------------------------------------------------
     def import_scans(self, paths: list[str | Path], template_chars: str = config.TEMPLATE_CHARS) -> int:
-        glyphs, warnings = scan.scan_many(paths, template_chars)
+        """スキャン画像（紙）と、スマホ記入ページの JSON をまとめて取り込む。"""
+        paths = [Path(p) for p in paths]
+        jsons = [p for p in paths if p.suffix.lower() == ".json"]
+        images = [p for p in paths if p.suffix.lower() != ".json"]
+        glyphs, warnings = scan.scan_many(images, template_chars) if images else ({}, [])
+        for p in jsons:
+            try:
+                g, w = scan.load_phone_json(p)
+            except (scan.ScanError, ValueError, OSError) as e:
+                warnings.append(f"{p.name}: {e}")
+                continue
+            glyphs.update(g)
+            warnings += [f"{p.name}: {x}" for x in w]
         self.glyphs.update(glyphs)
         self.warnings = warnings
         return len(glyphs)

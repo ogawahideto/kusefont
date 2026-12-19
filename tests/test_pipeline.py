@@ -333,3 +333,44 @@ def test_variable_font_instances(tmp_path):
     built = list_faces(out)[0]
     assert measure(render_glyph(built, "H")).stroke_width == pytest.approx(widths[-1], abs=0.01)
     assert glyph_metrics(built, "H")[0] == pytest.approx(glyph_metrics(faces[-1], "H")[0], abs=0.002)
+
+
+def test_phone_json_import(tmp_path):
+    """スマホ記入ページの JSON（png の data URL）を、スキャンと同じ形式で読める。"""
+    import base64
+    import json
+
+    import cv2
+    import numpy as np
+
+    from kusefont import config, scan
+    from kusefont.pipeline import Project
+
+    img = np.zeros((config.GLYPH_PX, config.GLYPH_PX), np.uint8)
+    cv2.line(img, (40, 60), (150, 62), 255, 7)
+    ok, buf = cv2.imencode(".png", img)
+    url = "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode()
+    blank = cv2.imencode(".png", np.zeros_like(img))[1]
+    doc = {"format": "kusefont-phone", "version": 1, "glyph_px": config.GLYPH_PX, "pen": 0.035,
+           "chars": {"一": {"png": url, "strokes": []},
+                     "二": {"png": "data:image/png;base64," + base64.b64encode(blank.tobytes()).decode()}}}
+    p = tmp_path / "日本語フォルダ" / "手書き.json"
+    p.parent.mkdir()
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    g, w = scan.load_phone_json(p)
+    assert list(g) == ["一"] and g["一"].shape == (config.GLYPH_PX,) * 2 and not w
+    proj = Project(tmp_path / "proj")
+    assert proj.import_scans([p]) == 1 and "一" in proj.glyphs
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}", encoding="utf-8")
+    assert Project(tmp_path / "p2").import_scans([bad]) == 0
+
+
+def test_phone_page_charset_in_sync():
+    """web/phone.html の文字セットが config.TEMPLATE_CHARS と一致している（ずれたら make_phone_page.py を実行）。"""
+    from pathlib import Path
+
+    from kusefont import config
+
+    html = (Path(__file__).resolve().parent.parent / "web" / "phone.html").read_text(encoding="utf-8")
+    assert f'Array.from("{config.TEMPLATE_CHARS}")' in html

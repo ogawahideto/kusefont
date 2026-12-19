@@ -92,6 +92,7 @@ Python は 3.11〜3.13（推奨 3.12）。
 | `evaluate.py` | 手書き風フォントを正解にしたベンチマーク |
 | `pipeline.py` | GUI/CLI 共通の処理フローとプロジェクト保存 |
 | `gui/app.py` | PySide6 GUI |
+| `web/phone.html` | スマホ（指・ペン）で1字ずつ書く記入ページ。`web/phone_template.html` を `scripts/make_phone_page.py` で文字セット込みに生成。書き出す JSON は `scan.load_phone_json` / `Project.import_scans` が読む（スキャンと同じ形式の二値画像＋ストローク座標） |
 | `winfont.py` | Windows へのフォントインストール |
 
 ## exe 化

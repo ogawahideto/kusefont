@@ -257,7 +257,7 @@ class MainWindow(QMainWindow):
         self._load_params()
 
     def _add_scans(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "スキャン画像", "", "画像 (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)")
+        files, _ = QFileDialog.getOpenFileNames(self, "スキャン画像・スマホの書き出し", "", "スキャン画像／スマホの書き出し (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.json)")
         if not files:
             return
 

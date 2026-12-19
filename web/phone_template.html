@@ -1,0 +1,415 @@
+<title>くせフォント記入帳</title>
+<meta name="claude:search" content="スマホやタブレットの指・ペンで、ひらがな・カタカナ・漢字・英数字を1字ずつ手書きして書き出す記入ページ。手書きの癖からオリジナルフォントを作るアプリ(KuseFont)に取り込む手本データを作る。紙の記入シートの代わり。">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 配置: 上に進捗、中央に正方形の記入枠、下に操作ボタン。紙のシートと同じ枠・ベースライン */
+:root {
+  --paper: #f3f4f7;
+  --card: #ffffff;
+  --ink: #1c2233;
+  --muted: #667089;
+  --line: #d5d9e4;
+  --guide: #b9c4e6;
+  --accent: #2f4ba8;
+  --accent-ink: #ffffff;
+  --done: #2f7d5b;
+  --stroke: #11151f;
+  --font-ui: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+  --font-num: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #12151d; --card: #1b2030; --ink: #e8ebf5; --muted: #98a1ba; --line: #323a52;
+    --guide: #3a4770; --accent: #8fa6ff; --accent-ink: #10142a; --done: #62c79a; --stroke: #f2f4fb;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #12151d; --card: #1b2030; --ink: #e8ebf5; --muted: #98a1ba; --line: #323a52;
+  --guide: #3a4770; --accent: #8fa6ff; --accent-ink: #10142a; --done: #62c79a; --stroke: #f2f4fb;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--paper); color: var(--ink); font-family: var(--font-ui);
+  padding-block: 12px 28px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 520px; margin: 0 auto; display: grid; gap: 14px; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+h1 { font-size: 15px; margin: 0; font-weight: 700; letter-spacing: .02em; }
+.count { font-family: var(--font-num); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: var(--done); transition: width .2s; }
+.prompt { display: flex; align-items: center; gap: 12px; }
+.prompt .ch { font-size: 40px; line-height: 1; min-width: 1.2em; font-weight: 500; }
+.prompt .meta { color: var(--muted); font-size: 13px; display: grid; gap: 2px; }
+.prompt .meta b { color: var(--ink); font-weight: 600; }
+.pad { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.canvas-box { position: relative; width: 100%; aspect-ratio: 1; touch-action: none; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+button {
+  font: inherit; font-size: 14px; color: var(--ink); background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px 6px; min-height: 48px; cursor: pointer;
+}
+button:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
+button:disabled { opacity: .4; cursor: default; }
+details { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
+summary { padding: 12px 0; cursor: pointer; font-size: 14px; font-weight: 600; }
+details > div { padding-bottom: 12px; display: grid; gap: 10px; font-size: 13px; color: var(--muted); }
+label.range { display: grid; gap: 4px; color: var(--ink); }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; }
+.cell { padding: 0; min-height: 0; aspect-ratio: 1; position: relative; overflow: hidden; background: var(--card); }
+.cell img { width: 100%; height: 100%; display: block; filter: invert(1); mix-blend-mode: normal; }
+:root[data-theme="dark"] .cell img { filter: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .cell img { filter: none; } }
+.cell span { position: absolute; left: 3px; top: 1px; font-size: 11px; color: var(--muted); }
+.cell.done { border-color: var(--done); }
+.cell.cur { outline: 2px solid var(--accent); }
+.group { font-size: 12px; color: var(--muted); margin: 6px 0 -2px; }
+.note { font-size: 13px; color: var(--muted); line-height: 1.6; margin: 0; }
+.status { font-size: 13px; color: var(--muted); min-height: 1.4em; }
+textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-size: 11px; background: var(--paper); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+@media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>くせフォント記入帳</h1>
+    <span class="count" id="count">0 / 0</span>
+  </header>
+  <div class="bar" aria-hidden="true"><i id="barfill"></i></div>
+
+  <div class="prompt">
+    <div class="ch" id="ch" aria-live="polite"></div>
+    <div class="meta"><span id="script"></span><span id="state"></span></div>
+  </div>
+
+  <div class="pad">
+    <div class="canvas-box" id="box"><canvas id="cv" aria-label="手書きの記入枠"></canvas></div>
+  </div>
+
+  <div class="row">
+    <button id="bPrev" type="button">← 前の字</button>
+    <button id="bUndo" type="button">1画戻す</button>
+    <button id="bClear" type="button">全部消す</button>
+    <button id="bNext" type="button" class="primary">次の字 →</button>
+  </div>
+  <div class="status" id="status"></div>
+
+  <details id="dPen">
+    <summary>ペンの太さ</summary>
+    <div>
+      <label class="range" for="pen">太さ <span id="penv" style="font-family:var(--font-num)"></span></label>
+      <input id="pen" type="range" min="2" max="8" step="0.5" value="3.5">
+      <p class="note">紙に書いたときの線の太さに近づけます。0.5mmのペンなら4前後が目安です。全部の字で同じ太さにしてください。</p>
+    </div>
+  </details>
+
+  <details id="dGrid">
+    <summary>字の一覧（タップでその字へ）</summary>
+    <div id="grid"></div>
+  </details>
+
+  <details id="dOut" open>
+    <summary>書き出し</summary>
+    <div>
+      <p class="note">全部書かなくても書き出せます。書けた字だけが入ります。書き出したファイルを PC の KuseFont で取り込むと、紙のスキャンと同じように解析できます。</p>
+      <button id="bSave" type="button" class="primary">ファイルに書き出す</button>
+      <button id="bCopy" type="button">JSON をコピー</button>
+      <textarea id="ta" readonly hidden aria-label="書き出しデータ"></textarea>
+      <button id="bReset" type="button">書いた字を全部消す</button>
+      <span class="note" id="resetNote" hidden>もう一度押すと消えます。</span>
+    </div>
+  </details>
+</div>
+
+<script>
+(function () {
+  const CHARS = Array.from("__CHARS__");
+  const GLYPH_PX = 192, BASELINE = 0.88;
+  const KEY = "kusefont-phone-v1";
+  const $ = (id) => document.getElementById(id);
+  const cv = $("cv"), ctx = cv.getContext("2d");
+
+  // 状態: 字 -> {strokes:[[ [x,y,t],... ]], png}
+  const data = {};
+  let idx = 0, pen = 0.035, cur = null, penSeen = false;
+  let db = null, dl = null;
+
+  function scriptOf(c) {
+    const o = c.codePointAt(0);
+    if (o >= 0x3041 && o <= 0x3096) return "ひらがな";
+    if (o >= 0x30A1 && o <= 0x30FA) return "カタカナ";
+    if (o >= 0x4E00 && o <= 0x9FFF) return "漢字";
+    if (c >= "A" && c <= "Z") return "英大文字";
+    if (c >= "a" && c <= "z") return "英小文字";
+    if (c >= "0" && c <= "9") return "数字";
+    return "記号";
+  }
+  const docId = (c) => "u" + c.codePointAt(0).toString(16);
+  const hasInk = (c) => data[c] && data[c].strokes.length > 0;
+  const doneCount = () => CHARS.filter(hasInk).length;
+
+  /* ---------- 描画 ---------- */
+  function sizeCanvas() {
+    const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    const px = Math.max(100, Math.round(r.width * dpr));
+    if (cv.width !== px) { cv.width = px; cv.height = px; }
+  }
+  function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function strokePath(g, pts, s) {
+    if (!pts.length) return;
+    g.beginPath();
+    g.moveTo(pts[0][0] * s, pts[0][1] * s);
+    if (pts.length === 1) { g.lineTo(pts[0][0] * s + 0.01, pts[0][1] * s); }
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i][0] + pts[i + 1][0]) / 2 * s, my = (pts[i][1] + pts[i + 1][1]) / 2 * s;
+      g.quadraticCurveTo(pts[i][0] * s, pts[i][1] * s, mx, my);
+    }
+    if (pts.length > 1) g.lineTo(pts[pts.length - 1][0] * s, pts[pts.length - 1][1] * s);
+    g.stroke();
+  }
+  function draw() {
+    sizeCanvas();
+    const s = cv.width;
+    ctx.clearRect(0, 0, s, s);
+    ctx.lineWidth = Math.max(1, s / 200);
+    ctx.strokeStyle = cssVar("--guide");
+    ctx.strokeRect(s * 0.5 / 192, s * 0.5 / 192, s - s / 192, s - s / 192);
+    ctx.setLineDash([s / 60, s / 60]);
+    ctx.beginPath();
+    ctx.moveTo(s / 2, 0); ctx.lineTo(s / 2, s);
+    ctx.moveTo(0, s / 2); ctx.lineTo(s, s / 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(0, s * BASELINE); ctx.lineTo(s, s * BASELINE); ctx.stroke();
+    const ch = CHARS[idx], st = (data[ch] && data[ch].strokes) || [];
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.strokeStyle = cssVar("--stroke");
+    ctx.lineWidth = pen * s;
+    for (const p of st) strokePath(ctx, p, s);
+    if (cur) strokePath(ctx, cur.pts, s);
+  }
+
+  /* ---------- 書き出し用の二値画像（スキャンと同じ形式：インク=白 255、背景=黒） ---------- */
+  function renderPng(strokes) {
+    const c = document.createElement("canvas");
+    c.width = c.height = GLYPH_PX;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.fillStyle = "#000"; g.fillRect(0, 0, GLYPH_PX, GLYPH_PX);
+    g.strokeStyle = "#fff"; g.lineCap = "round"; g.lineJoin = "round";
+    g.lineWidth = pen * GLYPH_PX;
+    for (const p of strokes) strokePath(g, p, GLYPH_PX);
+    const im = g.getImageData(0, 0, GLYPH_PX, GLYPH_PX), d = im.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = d[i] >= 96 ? 255 : 0;
+      d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+    }
+    g.putImageData(im, 0, 0);
+    return c.toDataURL("image/png");
+  }
+
+  /* ---------- 保存 ---------- */
+  function persistLocal() {
+    try { localStorage.setItem(KEY, JSON.stringify({ pen, idx, data })); } catch (e) {}
+  }
+  const dbTimers = {};
+  function persistDb(ch) {
+    if (!db) return;
+    clearTimeout(dbTimers[ch]);
+    dbTimers[ch] = setTimeout(() => {
+      const e = data[ch];
+      const ref = db.doc("glyphs/" + docId(ch));
+      const p = e && e.strokes.length
+        ? ref.set({ ch, strokes: JSON.stringify(e.strokes), pen, png: e.png || "" })
+        : ref.delete();
+      Promise.resolve(p).catch(() => {});
+    }, 600);
+  }
+  function commit(ch) {
+    const e = data[ch];
+    if (e && e.strokes.length) e.png = renderPng(e.strokes);
+    else delete data[ch];
+    persistLocal(); persistDb(ch);
+  }
+
+  /* ---------- 画面 ---------- */
+  function refresh() {
+    const ch = CHARS[idx];
+    $("ch").textContent = ch;
+    $("script").textContent = scriptOf(ch) + "　" + (idx + 1) + " / " + CHARS.length + " 字目";
+    $("state").textContent = hasInk(ch) ? "書き済み（" + data[ch].strokes.length + "画）。書き直すなら「全部消す」" : "まだ書いていません";
+    const n = doneCount();
+    $("count").textContent = n + " / " + CHARS.length;
+    $("barfill").style.width = (100 * n / CHARS.length) + "%";
+    $("bPrev").disabled = idx === 0;
+    $("bNext").textContent = idx === CHARS.length - 1 ? "最後の字" : "次の字 →";
+    $("bUndo").disabled = !hasInk(ch);
+    $("bClear").disabled = !hasInk(ch);
+    $("penv").textContent = (pen * 100).toFixed(1);
+    $("pen").value = (pen * 100).toFixed(1);
+    draw();
+  }
+  function buildGrid() {
+    const host = $("grid"); host.textContent = "";
+    let last = "", box = null;
+    CHARS.forEach((c, i) => {
+      const sc = scriptOf(c);
+      if (sc !== last) {
+        const h = document.createElement("div"); h.className = "group"; h.textContent = sc; host.appendChild(h);
+        box = document.createElement("div"); box.className = "grid"; host.appendChild(box); last = sc;
+      }
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "cell" + (hasInk(c) ? " done" : "") + (i === idx ? " cur" : "");
+      b.setAttribute("aria-label", c + (hasInk(c) ? "（書き済み）" : ""));
+      const sp = document.createElement("span"); sp.textContent = c; b.appendChild(sp);
+      if (hasInk(c) && data[c].png) { const im = document.createElement("img"); im.alt = ""; im.src = data[c].png; b.appendChild(im); }
+      b.addEventListener("click", () => { go(i); window.scrollTo({ top: 0, behavior: "smooth" }); });
+      box.appendChild(b);
+    });
+  }
+  function go(i) {
+    idx = Math.max(0, Math.min(CHARS.length - 1, i));
+    persistLocal(); refresh();
+    if ($("dGrid").open) buildGrid();
+  }
+  function say(t) { $("status").textContent = t; }
+
+  /* ---------- 入力 ---------- */
+  function pos(e) {
+    const r = cv.getBoundingClientRect();
+    return [Math.max(-0.04, Math.min(1.04, (e.clientX - r.left) / r.width)),
+            Math.max(-0.04, Math.min(1.04, (e.clientY - r.top) / r.height))];
+  }
+  const q = (v) => Math.round(v * 10000) / 10000;
+  cv.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "pen") penSeen = true;
+    if (e.pointerType === "touch" && penSeen) return;   // ペン使用中の手のひらを無視
+    if (e.button > 0) return;
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    const p = pos(e);
+    cur = { id: e.pointerId, t0: performance.now(), pts: [[q(p[0]), q(p[1]), 0]] };
+    draw();
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!cur || cur.id !== e.pointerId) return;
+    e.preventDefault();
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of (evs.length ? evs : [e])) {
+      const p = pos(ev), last = cur.pts[cur.pts.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) < 0.002) continue;
+      cur.pts.push([q(p[0]), q(p[1]), Math.round(performance.now() - cur.t0)]);
+    }
+    draw();
+  });
+  function endStroke(e) {
+    if (!cur || cur.id !== e.pointerId) return;
+    const ch = CHARS[idx];
+    if (!data[ch]) data[ch] = { strokes: [], png: "" };
+    data[ch].strokes.push(cur.pts);
+    cur = null;
+    commit(ch); refresh();
+  }
+  cv.addEventListener("pointerup", endStroke);
+  cv.addEventListener("pointercancel", endStroke);
+  cv.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  $("bUndo").addEventListener("click", () => {
+    const ch = CHARS[idx]; if (!hasInk(ch)) return;
+    data[ch].strokes.pop(); commit(ch); refresh();
+  });
+  $("bClear").addEventListener("click", () => {
+    const ch = CHARS[idx]; delete data[ch]; commit(ch); refresh();
+  });
+  $("bPrev").addEventListener("click", () => go(idx - 1));
+  $("bNext").addEventListener("click", () => {
+    if (idx === CHARS.length - 1) { say(doneCount() + " 字書けました。下の「書き出し」からファイルにできます。"); $("dOut").open = true; return; }
+    go(idx + 1);
+  });
+  $("pen").addEventListener("input", (e) => {
+    pen = Number(e.target.value) / 100;
+    CHARS.forEach((c) => { if (hasInk(c)) data[c].png = renderPng(data[c].strokes); });
+    persistLocal(); refresh();
+  });
+  $("dGrid").addEventListener("toggle", () => { if ($("dGrid").open) buildGrid(); });
+  window.addEventListener("resize", draw);
+  window.addEventListener("keydown", (e) => {
+    if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === "ArrowRight") go(idx + 1);
+    if (e.key === "ArrowLeft") go(idx - 1);
+  });
+
+  /* ---------- 書き出し ---------- */
+  function exportJson() {
+    const chars = {};
+    CHARS.forEach((c) => {
+      if (!hasInk(c)) return;
+      chars[c] = { png: data[c].png || renderPng(data[c].strokes), strokes: data[c].strokes };
+    });
+    return JSON.stringify({
+      format: "kusefont-phone", version: 1, glyph_px: GLYPH_PX, baseline: BASELINE,
+      pen: pen, created: new Date().toISOString(), chars: chars
+    });
+  }
+  $("bSave").addEventListener("click", async () => {
+    const n = doneCount();
+    if (!n) { say("まだ1字も書いていません。"); return; }
+    const json = exportJson();
+    const name = "kusefont-phone-" + new Date().toISOString().slice(0, 10) + ".json";
+    if (!dl) { $("ta").hidden = false; $("ta").value = json; say("この環境ではファイル保存が使えません。下のテキストをコピーしてください。"); return; }
+    try { await dl.save({ filename: name, data: json }); say(n + " 字を書き出しました（" + name + "）。"); }
+    catch (e) { say(e && e.code === "declined" ? "保存をやめました。" : "保存できませんでした。「JSON をコピー」を使ってください。"); }
+  });
+  $("bCopy").addEventListener("click", async () => {
+    const n = doneCount();
+    if (!n) { say("まだ1字も書いていません。"); return; }
+    const json = exportJson();
+    try { await navigator.clipboard.writeText(json); say(n + " 字ぶんをコピーしました。"); }
+    catch (e) { $("ta").hidden = false; $("ta").value = json; $("ta").select(); say("下のテキストを全選択してコピーしてください。"); }
+  });
+  let armed = false;
+  $("bReset").addEventListener("click", () => {
+    if (!armed) { armed = true; $("resetNote").hidden = false; setTimeout(() => { armed = false; $("resetNote").hidden = true; }, 4000); return; }
+    CHARS.forEach((c) => { if (data[c]) { delete data[c]; persistDb(c); } });
+    armed = false; $("resetNote").hidden = true; idx = 0; persistLocal(); refresh(); say("消しました。");
+  });
+
+  /* ---------- 起動 ---------- */
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) || "null");
+    if (s) {
+      if (s.pen) pen = s.pen;
+      if (Number.isInteger(s.idx)) idx = Math.max(0, Math.min(CHARS.length - 1, s.idx));
+      Object.assign(data, s.data || {});
+    }
+  } catch (e) {}
+  refresh();
+
+  (async () => {
+    try { dl = window.claude ? await window.claude.use("downloads") : null; } catch (e) { dl = null; }
+    try { db = window.claude ? await window.claude.use("db") : null; } catch (e) { db = null; }
+    if (!db) return;
+    try {
+      const snap = await db.collection("glyphs").get();
+      if (snap.metadata && snap.metadata.fromCache) return;
+      let added = 0;
+      snap.docs.forEach((d) => {
+        const v = d.data();
+        if (!v || !v.ch || hasInk(v.ch) || !CHARS.includes(v.ch)) return;
+        try { data[v.ch] = { strokes: JSON.parse(v.strokes), png: v.png || "" }; added++; } catch (e) {}
+      });
+      // 端末にしか無い字はサーバへ送る
+      CHARS.forEach((c) => { if (hasInk(c) && !snap.docs.some((d) => d.data().ch === c)) persistDb(c); });
+      if (added) { persistLocal(); refresh(); say("保存済みの " + added + " 字を読み込みました。"); }
+    } catch (e) {}
+  })();
+})();
+</script>

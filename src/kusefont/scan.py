@@ -131,3 +131,38 @@ def scan_many(paths, template_chars: str = C.TEMPLATE_CHARS) -> tuple[dict[str, 
         if r.markers_found < 4:
             warnings.append(f"{Path(p).name}: マーカーが {r.markers_found}/4 個しか見つかりませんでした（精度が落ちる可能性あり）")
     return glyphs, warnings
+
+
+def load_phone_json(path_or_text) -> tuple[dict[str, np.ndarray], list[str]]:
+    """スマホ記入ページ（web/phone.html）が書き出した JSON を読む。
+
+    戻り値は scan_many と同じ (文字->画像, 警告)。画像はスキャンと同じ形式
+    （GLYPH_PX 四方、インク=255・背景=0 の二値）。
+    """
+    import base64
+    import json
+
+    p = Path(str(path_or_text)) if not str(path_or_text).lstrip().startswith("{") else None
+    text = p.read_text(encoding="utf-8-sig") if p is not None else str(path_or_text)
+    doc = json.loads(text)
+    if doc.get("format") != "kusefont-phone":
+        raise ScanError("スマホ記入ページの書き出しファイルではありません。")
+    glyphs: dict[str, np.ndarray] = {}
+    warnings: list[str] = []
+    for ch, item in doc.get("chars", {}).items():
+        url = item.get("png", "")
+        try:
+            raw = base64.b64decode(url.split(",", 1)[1])
+            img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if img is None:
+                raise ValueError("decode")
+        except Exception:
+            warnings.append(f"{ch}: 画像を読めませんでした")
+            continue
+        if img.shape != (C.GLYPH_PX, C.GLYPH_PX):
+            img = cv2.resize(img, (C.GLYPH_PX, C.GLYPH_PX), interpolation=cv2.INTER_AREA)
+        img = np.where(img >= 96, 255, 0).astype(np.uint8)
+        if img.mean() / 255.0 < C.MIN_INK_RATIO:
+            continue
+        glyphs[ch] = img
+    return glyphs, warnings
