@@ -86,7 +86,7 @@ def compare_fonts(target: FontFace, other: FontFace, chars: str) -> tuple[float,
     return shape, float(np.mean([_iou(a, b) for a, b in zip(t, o)]))
 
 
-def bench(target: FontFace, base: FontFace, chars: str = config.TEMPLATE_CHARS,
+def bench(target: FontFace, base: FontFace, chars: str = config.BENCH_CHARS,
           strength: float = 1.0, per_char_blend: float = 0.5,
           directions: str | None = None) -> BenchResult:
     chars = "".join(c for c in chars if has_glyph(target, c) and has_glyph(base, c))

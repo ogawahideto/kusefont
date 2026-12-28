@@ -471,3 +471,41 @@ def test_phone_page_charset_in_sync():
 
     html = (Path(__file__).resolve().parent.parent / "web" / "phone.html").read_text(encoding="utf-8")
     assert f'Array.from("{config.TEMPLATE_CHARS}")' in html
+
+
+def test_offset_survives_skia_glitch():
+    """Skia が例外を出さずに輪郭の大半を消すことがある（Klee One の「差」を 3.39 単位細らせたとき）。
+    面積の変化で検出し、幅を少し変えてやり直す。"""
+    from pathlib import Path
+    import pathops
+    from kusefont import transform as T
+    from kusefont.fonts import list_faces, open_face
+
+    path = Path(__file__).resolve().parents[1] / "fonts" / "KleeOne" / "KleeOne-Regular.ttf"
+    if not path.exists():
+        pytest.skip("fonts/KleeOne がありません（scripts/get_fonts.ps1 で取得）")
+    font = open_face(list_faces(path)[0])
+    gs = font.getGlyphSet()
+    p = pathops.Path()
+    gs[font.getBestCmap()[ord("差")]].draw(p.getPen(glyphSet=gs))
+    p.simplify(fix_winding=True)
+    p = T._offset(p, -2.7)
+    thin = T._offset(p, -3.39)
+    assert abs(thin.area) > 0.75 * abs(p.area)
+
+
+def test_weight_set(jp_face, tmp_path):
+    """weight を渡すと太さだけが変わり、名前と usWeightClass が太さ違いのセットになる。"""
+    from kusefont.fonts import FontFace
+    est = StyleEstimate(StyleParams())
+    ink = {}
+    for style, cls, w in [("Light", 300, -0.006), ("Bold", 700, 0.012)]:
+        out = build_font(jp_face, est, tmp_path / f"t-{style}.ttf", "TestHand", charset="あ永",
+                         weight=w, style_name=style, weight_class=cls)
+        f = TTFont(out)
+        assert f["OS/2"].usWeightClass == cls
+        assert f["name"].getDebugName(1) == f"TestHand {style}"
+        assert f["name"].getDebugName(16) == "TestHand"
+        assert f["name"].getDebugName(17) == style
+        ink[style] = int((render_glyph(FontFace(str(out), 0, "TestHand", style, True), "永") > 0).sum())
+    assert ink["Bold"] > ink["Light"] * 1.3

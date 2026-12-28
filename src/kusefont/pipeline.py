@@ -128,6 +128,12 @@ class Project:
             raise ValueError("字形がありません。先にスキャン画像を取り込んでください。")
         sb = {c: v for c, v in self.sidebearings.items() if c in self.glyphs}
         self.estimate = estimate_style(self.glyphs, self.base, sb or None)
+        from .warp import mean_fields
+        self.estimate.shape_fields = mean_fields(self.glyphs, self.base)
+        from .parts import part_fields
+        self.estimate.part_fields = part_fields(self.glyphs, self.base)
+        from .boxes import measure as box_tapers
+        self.estimate.box_tapers = box_tapers(self.glyphs, self.base)
         return self.estimate
 
     def direction_profile(self):
@@ -138,14 +144,19 @@ class Project:
         return profile(self.glyphs, self.base, self.estimate, self.per_char_blend)
 
     def build(self, out_path: str | Path, progress=None, *, phone_endings=None,
-              directions=None, direction_width=False) -> Path:
+              directions=None, direction_width=False, weight=None, style_name="Regular",
+              weight_class=400, warp_strength=0.0, shape_strength=0.0,
+              part_strength=0.0) -> Path:
         if self.base is None or self.estimate is None:
             raise ValueError("先に解析を実行してください。")
         from . import transform
 
         out = build_font(self.base, self.estimate, out_path, self.family_name, self.charset,
                          self.strength, self.per_char_blend, progress, self.letter_spacing,
-                         phone_endings=phone_endings, directions=directions, direction_width=direction_width)
+                         phone_endings=phone_endings, directions=directions, direction_width=direction_width,
+                         weight=weight, style_name=style_name, weight_class=weight_class,
+                         warp_glyphs=self.glyphs if warp_strength > 0 else None, warp_strength=warp_strength,
+                         shape_strength=shape_strength, part_strength=part_strength)
         n_fail = len(transform.OFFSET_FAILURES)
         self.warnings = [f"{n_fail} 箇所で輪郭の加工に失敗し、元の形のまま残しました"] if n_fail else []
         return out

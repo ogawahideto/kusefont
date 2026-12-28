@@ -29,6 +29,8 @@ class GlyphMetrics:
     rise_deg: float | None    # 横画の右上がり角度（正 = 右上がり）。横画がなければ None
     roughness: float          # 輪郭のギザつき（0 = 滑らか）
     upright_width: float = 0.0  # 傾きを戻した状態での横幅（傾きで横幅が水増しされるのを防ぐ）
+    # 縦に近い線があるか。無い字（人・八・ン・ソなど）は投影から求めた傾きに意味がない
+    has_vertical: bool = True
 
     @property
     def width(self) -> float:
@@ -89,6 +91,21 @@ def _rise(skel: np.ndarray, px: int) -> float | None:
     return float(np.average(angs, weights=ws))
 
 
+VERTICAL_TOL_DEG = 15
+
+
+def _has_vertical(skel: np.ndarray, px: int) -> bool:
+    """骨格に縦に近い（垂直から VERTICAL_TOL_DEG 以内の）十分長い線があるか。"""
+    lines = cv2.HoughLinesP(skel, 1, np.pi / 180, threshold=max(8, px // 10),
+                            minLineLength=px * 0.22, maxLineGap=px * 0.04)
+    if lines is None:
+        return False
+    for x1, y1, x2, y2 in lines.reshape(-1, 4).astype(np.float64):
+        if abs(math.degrees(math.atan2(abs(y2 - y1), abs(x2 - x1))) - 90) <= VERTICAL_TOL_DEG:
+            return True
+    return False
+
+
 def _roughness(binary: np.ndarray) -> float:
     contours, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
     raw = sum(cv2.arcLength(c, True) for c in contours)
@@ -107,8 +124,11 @@ def _roughness(binary: np.ndarray) -> float:
     return float(max(0.0, raw / smooth - 1.0))
 
 
-def measure(binary: np.ndarray) -> GlyphMetrics | None:
-    """インク=255 の二値画像から特徴量を測る。インクがなければ None。"""
+def measure(binary: np.ndarray, slant: bool = True) -> GlyphMetrics | None:
+    """インク=255 の二値画像から特徴量を測る。インクがなければ None。
+
+    slant=False のときは傾きを測らず 0 とする（縦画のない字。standard.slant_measurable）。
+    """
     px = binary.shape[0]
     ys, xs = np.nonzero(binary)
     if len(xs) < 5:
@@ -126,18 +146,18 @@ def measure(binary: np.ndarray) -> GlyphMetrics | None:
     contrast = float(np.std(widths) / max(np.mean(widths), 1e-6))
 
     sk_y, sk_x = np.nonzero(skel_bool)
-    slant = _slant(np.stack([sk_x, sk_y], 1), px)
+    slant = _slant(np.stack([sk_x, sk_y], 1), px) if slant else 0.0
     xu = xs + (ys - ys.mean()) * math.tan(math.radians(slant))
     upright_w = float((xu.max() - xu.min() + 1) / px)
     return GlyphMetrics(bbox, centroid, float(binary.mean() / 255.0), sw, contrast,
-                        slant, _rise(skel, px), _roughness(binary), upright_w)
+                        slant, _rise(skel, px), _roughness(binary), upright_w, _has_vertical(skel, px))
 
 
 @dataclass
 class GlyphDelta:
     """書き手の字形 − 参照フォントの字形 の差分（= その文字の癖）。"""
 
-    slant_deg: float
+    slant_deg: float | None     # 縦画がなく傾きを測れない字は None
     rise_deg: float | None
     width_ratio: float | None   # 縦横比の比（>1 で横長に書く）
     size_ratio: float | None    # 字面の高さの比（縦方向の倍率）
@@ -163,7 +183,7 @@ def compare(user: GlyphMetrics, ref: GlyphMetrics) -> GlyphDelta:
         size_ratio = uh / ref.height
         x_ratio = uw / rw
     return GlyphDelta(
-        slant_deg=user.slant_deg - ref.slant_deg,
+        slant_deg=user.slant_deg - ref.slant_deg if user.has_vertical and ref.has_vertical else None,
         rise_deg=rise,
         width_ratio=width_ratio,
         size_ratio=size_ratio,

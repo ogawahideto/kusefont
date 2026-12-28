@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from kusefont.io_utils import write_json
@@ -230,3 +231,65 @@ def test_sample_labels_match_strokes():
     labels = load_labels(root / "phone_20261218_labels.json")
     chars = read_json(root / "phone_20261218.json")["chars"]
     assert {ch: len(v) for ch, v in labels.items()} == {ch: len(v["strokes"]) for ch, v in chars.items()}
+
+
+@pytest.mark.parametrize("slant, ratio, kind", [(40, 0.4, "harai"), (40, 1.0, "harai"), (0, 0.4, "tome"),
+                                                (-40, 0.4, "tome"), (75, 0.4, "harai")])
+def test_left_falling_is_harai(slant, ratio, kind):
+    """終端で減速しても、左下へ向かう画ははらい。右下や真下への画は速度で判定する。"""
+    hand = FakeHand.realistic(phone_slant_deg=slant, end_speed_ratio=ratio, hook_length=0.0)
+    result = measure_end(hand.phone_stroke())
+    assert result["kind"] == kind
+    if kind == "harai":
+        x, y = result["end_vector"]
+        assert x < 0 < y
+
+
+def test_dot_is_tome():
+    """記入枠の 0.15 未満の画は点としてとめ。動いていないタップは保留。"""
+    dot = [[0.5, 0.5, 0], [0.52, 0.53, 30], [0.54, 0.57, 60]]
+    assert measure_end(dot)["kind"] == "tome"
+    assert measure_end([[0.5, 0.5, 0], [0.505, 0.5, 30]])["kind"] == "unknown"
+
+
+def _model_strokes(ch, speed_tail=1.0):
+    """筆順の手本の点列を、そのまま書いた筆跡（[x, y, t]、字面 0.1〜0.9）にする。"""
+    from kusefont import hitsujun
+    strokes, t = [], 0.0
+    for _, pts in hitsujun._table()[ch]:
+        q = pts / 100 * 0.8 + 0.1
+        seg = np.linalg.norm(np.diff(q, axis=0), axis=1)
+        s = np.r_[0, np.cumsum(seg)]
+        u = np.linspace(0, s[-1], 30)
+        xy = np.c_[np.interp(u, s, q[:, 0]), np.interp(u, s, q[:, 1])]
+        dt = np.full(30, 20.0)
+        dt[24:] *= speed_tail  # 終わりの速さ（大きいほど遅い）
+        times = t + np.cumsum(dt)
+        t = times[-1] + 200
+        strokes.append(np.c_[xy, times].tolist())
+    return strokes
+
+
+def test_expected_endings_follow_model():
+    from kusefont.phone import HARAI, TOME, expected_endings
+    # ン：点はとめ、払い上げははらい
+    kinds = [k for k, _ in expected_endings("ン", _model_strokes("ン"))]
+    assert kinds == [TOME, HARAI]
+    # 濁点付きは使わない
+    assert all(k is None for k, _ in expected_endings("ガ", _model_strokes("カ")))
+
+
+def test_unknown_filled_from_model_and_continuation_is_tome():
+    from kusefont.phone import HARAI, TOME, apply_standard
+    strokes = [[[0.2, 0.5, 0], [0.5, 0.5, 50], [0.8, 0.5, 100]],      # 右へ
+               [[0.95, 0.53, 300], [0.95, 0.9, 400]]]                 # 1 画目の終端の向きの先から
+    rows = [dict(kind="unknown"), dict(kind=HARAI)]
+    apply_standard(rows, [(TOME, "t"), (None, None)], strokes)
+    assert rows[0]["kind"] == TOME and rows[0]["standard"]
+    rows = [dict(kind=HARAI), dict(kind=HARAI)]
+    apply_standard(rows, [(None, "h"), (None, None)], strokes)
+    assert rows[0]["kind"] == TOME and rows[0]["continued"]
+    # 手本ではらいの画、次の画と逆向きの画は、書き手の判定のまま
+    rows = [dict(kind=HARAI)]
+    apply_standard(rows, [(HARAI, "r")], strokes[:1] + [[[0.1, 0.5, 300], [0.1, 0.9, 400]]])
+    assert rows[0]["kind"] == HARAI and "continued" not in rows[0]

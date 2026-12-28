@@ -7,21 +7,40 @@ from .io_utils import read_json
 from .strokes import HANE, HARAI, TOME, HANE_ANGLE_DEG, HANE_UP, HANE_SHARP_DEG
 
 
+DOT_LEN = 0.15             # これより短い画は点として、とめとみなす
+LEFT_FALL_DEG = (100, 170)  # 終端の向き（右 0 度・下 90 度）がこの範囲の画は左払い
+LEFT_FALL_MIN_LEN = 0.25   # 左払いとみなす画の長さの下限（点や短い戻りを除く）
+
+
+def _end_chord(p: np.ndarray, s: np.ndarray, back: float = .08) -> np.ndarray:
+    """終点と、そこから筆跡を back だけ戻った点を結ぶベクトル（右・下が正）。"""
+    return p[-1, :2] - [np.interp(s[-1] - back, s, col) for col in p[:, :2].T]
+
+
 def measure_end(points, pen: float = 0.035) -> dict:
-    """最後の 20% とその直前の 20% の平均速度を比較する。"""
+    """最後の 20% とその直前の 20% の平均速度を比較する。
+
+    スマホは線幅が一定なので、とめ・はらいは主に速度で分ける。ただし次の 2 つは形で決める。
+    - 点（DOT_LEN 未満の短い画）はとめ。時刻が数点しかなく速度を測れないため。
+    - 終端が左下を向く長い画（左払い）ははらい。終端で減速して払う書き手がいて、速度比ではとめと区別できないため。
+      教科書体で左払いがはらいになることを前提にした規則である。
+    """
     unknown = dict(kind="unknown", speed_ratio=None, hook_deg=None, hook_len=None, hook_vector=None,
                    end_vector=None)
     try:
         p = np.asarray(points, dtype=float)
     except (TypeError, ValueError, OverflowError):
         return unknown
-    if p.ndim != 2 or p.shape[1] != 3 or len(p) < 5 or not np.isfinite(p).all():
+    if p.ndim != 2 or p.shape[1] != 3 or len(p) < 2 or not np.isfinite(p).all():
         return unknown
     if np.any(np.diff(p[:, 2]) < 0) or np.any(np.abs(p[:, :2]) > 2):
         return unknown
     s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(p[:, :2], axis=0), axis=1))]
     length = s[-1]
-    if length < 0.08:
+    if length < DOT_LEN:
+        # 点。ペンを置いただけで動いていないもの（打ち間違い）は保留する。
+        return dict(unknown, kind=TOME) if length >= 0.02 else unknown
+    if len(p) < 5:
         return unknown
 
     # 同じ時刻にまとめて届く点があるので、隣り合う点の速度は使わない。
@@ -54,17 +73,102 @@ def measure_end(points, pen: float = 0.035) -> dict:
             if np.linalg.norm(tail) < pen or -tail[1] <= 0.08 * span:
                 return result
             return dict(result, kind=HANE, hook_deg=angle, hook_len=span, hook_vector=tail.tolist())
-    # 線幅は一定なので速度のみからの仮判定。境界付近は保留する。
-    if ratio is not None:
+    chord = _end_chord(p, s)
+    direction = np.degrees(np.arctan2(chord[1], chord[0]))
+    if length >= LEFT_FALL_MIN_LEN and LEFT_FALL_DEG[0] <= direction <= LEFT_FALL_DEG[1]:
+        result["kind"] = HARAI
+    # それ以外は速度のみからの仮判定。境界付近は保留する。
+    elif ratio is not None:
         if ratio <= 0.6:
             result["kind"] = TOME
         elif ratio >= 0.9:
             result["kind"] = HARAI
-        if result["kind"] != "unknown":
-            chord = p[-1, :2] - [np.interp(length - .08, s, col) for col in p[:, :2].T]
-            if np.linalg.norm(chord) >= .065:
-                result["end_vector"] = chord.tolist()
+    if result["kind"] != "unknown" and np.linalg.norm(chord) >= .065:
+        result["end_vector"] = chord.tolist()
     return result
+
+
+_CODE_KIND = {"t": TOME, "h": HANE, "r": HARAI}
+TRACE_ERR = 0.2      # 手本との照合の誤差（字面比）がこれを超える画は、手本の終筆を使わない
+END_POS = 0.5        # 画の終点が手本の画のこれより後ろに当たれば、その画の終わりとみなす
+NEXT_COS = 0.7       # 終端の向きと「次の画の書き始めへの向き」の cos がこれ以上なら、次の画へ向かう動き
+
+
+def expected_endings(ch: str, strokes: list) -> list:
+    """筆跡の各画が、標準の書き方の手本ではどの終筆か。画ごとに (終筆, 手本の終筆記号) を返す。
+
+    hitsujun.align で筆跡を手本と照合し、書く向きが手本と同じで照合の誤差が小さい画について、
+    手本の終筆記号（t/h/r）を返す。終筆は、画の終点が手本の画の後半に当たり、
+    standard.py の表と fude 由来の手本とで食い違わないときだけ決める（それ以外は None）。
+    """
+    from . import hitsujun, standard
+
+    out = [(None, None)] * len(strokes)
+    found = hitsujun.lookup(ord(ch)) if len(ch) == 1 else None
+    if found is None or found[1]:
+        return out  # 濁点・半濁点付きは、濁点の画の扱いが手本と合わないので使わない
+    base = found[0]
+    std = standard.strokes(base)
+    paths, idx = [], []
+    for i, pts in enumerate(strokes):
+        try:
+            q = np.asarray(pts, float)[:, :2]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if q.ndim == 2 and len(q) >= 2 and np.isfinite(q).all() and np.ptp(q, axis=0).max() > 1e-3:
+            paths.append(q)
+            idx.append(i)
+    if not paths:
+        return out
+    codes = [c for c, _ in hitsujun._table()[base]]
+    for i, tr in zip(idx, hitsujun.align(base, paths)):
+        k = int(tr.stroke[-1])
+        if tr.sign[-1] <= 0 or tr.err[-1] > TRACE_ERR:
+            continue
+        code = codes[k][1]
+        kind = _CODE_KIND.get(code) if tr.pos[-1] >= END_POS else None
+        if kind and std is not None and len(std) == len(codes):
+            mine = std[k].ending
+            if mine != "?" and mine != code:
+                kind = None
+        out[i] = (kind, code)
+    return out
+
+
+def _toward_next(points, next_points) -> bool:
+    """画の終端が、次の画の書き始めの方を向いているか（続け書きで次の画へ向かう動き）。"""
+    try:
+        p = np.asarray(points, float)[:, :2]
+        q = np.asarray(next_points, float)[:, :2]
+    except (TypeError, ValueError, IndexError):
+        return False
+    if len(p) < 2 or len(q) < 1:
+        return False
+    s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    chord = _end_chord(np.c_[p, np.zeros(len(p))], s)
+    to_next = q[0] - p[-1]
+    n = np.linalg.norm(chord) * np.linalg.norm(to_next)
+    return bool(n > 1e-9 and float(chord @ to_next) / n >= NEXT_COS)
+
+
+def apply_standard(rows: list[dict], expected: list, strokes: list) -> None:
+    """速度と形での判定を、標準の書き方の手本で補う（rows を書き換える）。
+
+    - 保留の画は、手本の終筆を使う（standard=True）。
+    - 速度ではらいと出た画でも、手本でははらいでなく（途中で切れた画を含む）、
+      終端が次の画の書き始めへ向かっていれば、払ったのではなく次の画へ向かう動きなので、
+      とめにする（continued=True）。
+    手本と食い違う判定は、それ以外は書き手の癖として残す。
+    """
+    for i, row in enumerate(rows):
+        exp, code = expected[i] if i < len(expected) else (None, None)
+        if row["kind"] == "unknown" and exp is not None:
+            row["kind"] = exp
+            row["standard"] = True
+        elif (row["kind"] == HARAI and code is not None and code != "r" and i + 1 < len(strokes)
+              and _toward_next(strokes[i], strokes[i + 1])):
+            row["kind"] = TOME
+            row["continued"] = True
 
 
 def analyze_phone(path: Path, *, traces: dict | None = None) -> dict:
@@ -80,10 +184,13 @@ def analyze_phone(path: Path, *, traces: dict | None = None) -> dict:
         strokes = item.get("strokes") if isinstance(item, dict) else None
         if len(ch) != 1 or not isinstance(strokes, list):
             continue
+        mine = []
         for n, points in enumerate(strokes, 1):
             if traces is not None:
                 traces[ch, n] = points
-            rows.append(dict(char=ch, stroke=n, **measure_end(points, pen)))
+            mine.append(dict(char=ch, stroke=n, **measure_end(points, pen)))
+        apply_standard(mine, expected_endings(ch, strokes), strokes)
+        rows.extend(mine)
     if not rows:
         raise ValueError("ストロークがありません。")
     stats = {}

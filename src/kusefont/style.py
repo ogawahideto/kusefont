@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 
 import numpy as np
 
-from . import fonts, scripts
+from . import fonts, scripts, standard
 from .features import GlyphDelta, compare, estimate_corner_radius, measure, robust_median
 
 # 推定値をこの範囲にクランプする（極端な値で字形が崩れるのを防ぐ）
@@ -96,6 +96,14 @@ class StyleEstimate:
     # （送り幅を詰めるのと字面と字間の比は同じで、縦書きや行の字送りの前提も崩れない）。
     # 手本がフォントのときは em に対する大きさに意味があるので 1.0（補正しない）。
     size_reference: float = 1.0
+    # 離れた画の向き（standard.measure_parts）。文字 → 筆順の画ごとの [重心 x, 重心 y, 書く向き(度)]
+    stroke_parts: dict[str, list] = field(default_factory=dict)
+    # 字種ごとの平均変位場（warp.mean_fields）。書いていない字に字の中の配置の癖を伝える
+    shape_fields: dict[str, list] = field(default_factory=dict)
+    # 書いた漢字の部品ごとのずれ（parts.part_fields）。「字|位置」→ 格子。同じ部品を持つ書いていない漢字に移す
+    part_fields: dict[str, list] = field(default_factory=dict)
+    # 四角を台形に書く癖（boxes.measure）。{"single": 中が空の四角, "multi": 中に画のある四角}
+    box_tapers: dict[str, float] = field(default_factory=dict)
 
     def set_global(self, new: StyleParams) -> None:
         """全体値を new に変え、その変化分を字種別・文字別の値にも同じだけ加える（GUI のスライダー用）。
@@ -138,6 +146,10 @@ class StyleEstimate:
             "base_stroke_width": self.base_stroke_width,
             "stroke_stats": self.stroke_stats,
             "size_reference": self.size_reference,
+            "stroke_parts": self.stroke_parts,
+            "shape_fields": self.shape_fields,
+            "part_fields": self.part_fields,
+            "box_tapers": self.box_tapers,
             "per_char": {c: p.to_dict() for c, p in self.per_char.items()},
             "deltas": self.deltas,
             "used_chars": self.used_chars,
@@ -154,6 +166,10 @@ class StyleEstimate:
             d.get("base_stroke_width", 0.0),
             d.get("stroke_stats", {}),
             d.get("size_reference", 1.0),  # 以前のプロジェクトは補正なし（従来の動作）
+            d.get("stroke_parts", {}),
+            d.get("shape_fields", {}),
+            d.get("part_fields", {}),
+            d.get("box_tapers", {}),
         )
 
 
@@ -164,7 +180,7 @@ def _roughness_to_jitter(r: float) -> float:
 
 def _delta_to_params(d: GlyphDelta, ref_sw: float, fallback: StyleParams) -> StyleParams:
     return StyleParams(
-        slant_deg=d.slant_deg,
+        slant_deg=d.slant_deg if d.slant_deg is not None else fallback.slant_deg,
         rise_deg=d.rise_deg if d.rise_deg is not None else fallback.rise_deg,
         weight_delta=(d.stroke_width - ref_sw) / 2,
         width_scale=d.width_ratio if d.width_ratio is not None else fallback.width_scale,
@@ -187,16 +203,27 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
     ref_sws: list[float] = []
     rounds_out: list[float | None] = []
     rounds_in: list[float | None] = []
+    stroke_parts: dict[str, list] = {}
     for ch, img in user_glyphs.items():
         if not fonts.has_glyph(base, ch):
             continue
-        um = measure(img)
-        rm = measure(fonts.render_glyph(base, ch, img.shape[0]))
+        # 標準の書き方で縦画・横画のない字（ン・ソ・ハなど）は、傾き・右上がりを測っても意味がない
+        slant_ok = standard.slant_measurable(ch) is not False
+        ref_img = fonts.render_glyph(base, ch, img.shape[0])
+        um = measure(img, slant_ok)
+        rm = measure(ref_img, slant_ok)
         if um is None or rm is None:
             continue
-        deltas[ch] = compare(um, rm)
+        d = compare(um, rm)
+        if not slant_ok:
+            d.slant_deg = None
+        if standard.rise_measurable(ch) is False:
+            d.rise_deg = None
+        deltas[ch] = d
+        parts = standard.measure_parts(ch, img)
+        if parts is not None:
+            stroke_parts[ch] = [[float(x), float(y), None if a is None else float(a)] for x, y, a in parts]
         ref_sws.append(rm.stroke_width)
-        ref_img = fonts.render_glyph(base, ch, img.shape[0])
         rounds_out.append(estimate_corner_radius(img, ref_img, um.stroke_width, rm.stroke_width))
         rounds_in.append(estimate_corner_radius(img, ref_img, um.stroke_width, rm.stroke_width, True))
     if not deltas:
@@ -229,7 +256,8 @@ def estimate_style(user_glyphs: dict[str, np.ndarray], base: fonts.FontFace,
     return StyleEstimate(g, per_char, {c: d.__dict__ for c, d in deltas.items()}, list(deltas), per_script,
                          dict(sidebearings or {}), ref_sw,
                          _stroke_stats(user_glyphs, base, list(deltas)) if with_strokes else {},
-                         1.0 if sidebearings else _fullwidth_size(deltas, base, g.size_scale))
+                         1.0 if sidebearings else _fullwidth_size(deltas, base, g.size_scale),
+                         stroke_parts)
 
 
 def _fullwidth_size(deltas: dict[str, GlyphDelta], base: fonts.FontFace, fallback: float) -> float:

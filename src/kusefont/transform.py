@@ -50,6 +50,65 @@ class MappedPen(FilterPen):
         self._outPen.qCurveTo(*[self._m(p) if p is not None else None for p in pts])
 
 
+class SubdividePen(FilterPen):
+    """長い直線・曲線を、長さ step 以下の区間に分けてから次のペンへ渡す。
+    位置によって変わる座標変換（台形・変位場）を、角の点だけでなく辺の途中にも効かせるために使う。"""
+
+    def __init__(self, outPen, step: float):
+        super().__init__(outPen)
+        self.step = max(step, 1.0)
+        self._cur = None
+
+    def moveTo(self, pt):
+        self._cur = pt
+        self._outPen.moveTo(pt)
+
+    def lineTo(self, pt):
+        x0, y0 = self._cur
+        n = max(1, int(math.ceil(math.hypot(pt[0] - x0, pt[1] - y0) / self.step)))
+        for i in range(1, n):
+            self._outPen.lineTo((x0 + (pt[0] - x0) * i / n, y0 + (pt[1] - y0) * i / n))
+        self._outPen.lineTo(pt)
+        self._cur = pt
+
+    def curveTo(self, *pts):
+        from fontTools.misc.bezierTools import splitCubicAtT
+        if len(pts) != 3:
+            self._outPen.curveTo(*pts)
+            self._cur = pts[-1]
+            return
+        p0 = self._cur
+        length = sum(math.dist(a, b) for a, b in zip((p0,) + pts[:-1], pts))
+        n = max(1, int(math.ceil(length / self.step)))
+        segs = splitCubicAtT(p0, *pts, *[i / n for i in range(1, n)]) if n > 1 else [(p0,) + pts]
+        for seg in segs:
+            self._outPen.curveTo(*seg[1:])
+        self._cur = pts[-1]
+
+    def qCurveTo(self, *pts):
+        from fontTools.misc.bezierTools import splitQuadraticAtT
+        from fontTools.pens.basePen import decomposeQuadraticSegment
+        if pts[-1] is None or len(pts) < 2:
+            self._outPen.qCurveTo(*pts)
+            self._cur = pts[-1]
+            return
+        for c, e in decomposeQuadraticSegment(pts):
+            p0 = self._cur
+            n = max(1, int(math.ceil((math.dist(p0, c) + math.dist(c, e)) / self.step)))
+            segs = splitQuadraticAtT(p0, c, e, *[i / n for i in range(1, n)]) if n > 1 else [(p0, c, e)]
+            for seg in segs:
+                self._outPen.qCurveTo(*seg[1:])
+            self._cur = e
+
+    def closePath(self):
+        self._outPen.closePath()
+        self._cur = None
+
+    def endPath(self):
+        self._outPen.endPath()
+        self._cur = None
+
+
 class DisplacePen(MappedPen):
     """すべての点（制御点含む）を滑らかな変位場で動かす。
 
@@ -79,22 +138,60 @@ def _offset(path: pathops.Path, delta: float, round_join: bool = False) -> patho
     """
     if abs(delta) < 0.5:
         return path
+    # Skia のブール演算は、ごく稀に数値的に解けずに失敗する（はちまるポップ手本・一部ベースで発生）。
+    # 例外にならず、輪郭の大半が消えた結果を返すこともある（Klee One の「W・ろ・差」などを、
+    # 一度細らせた輪郭からさらに細らせたとき。帯の輪郭の整理が壊れる）。
+    # 面積の変化がありえない大きさなら、座標を 0.5 単位の格子に揃えてやり直し、それでもだめなら幅を少し変える。
+    # すべて失敗したら変形は諦めて元の輪郭を返す（1 グリフの太さや角が少し違うだけで済む）。
+    # 失敗の回数は OFFSET_FAILURES で数え、書き出し時に報告する。
+    snapped = None
+    for d, snap in ((delta, False), (delta, True), (delta * 0.97, True), (delta * 1.03, True)):
+        if snap and snapped is None:
+            snapped = _snap(path)
+        out = _offset_once(snapped if snap else path, d, round_join)
+        if out is not None:
+            return out
+    OFFSET_FAILURES.append(delta)
+    return path
+
+
+def _snap(path: pathops.Path, q: float = 0.5) -> pathops.Path:
+    """すべての点を q 単位の格子に揃える（ブール演算の結果にできるごく短い線分を潰す）。"""
+
+    class SnapPen(MappedPen):
+        def _m(self, pt):
+            return (round(pt[0] / q) * q, round(pt[1] / q) * q)
+
+    out = pathops.Path()
+    path.draw(SnapPen(out.getPen()))
+    try:
+        out.simplify(fix_winding=True)
+    except pathops.PathOpsError:
+        return path
+    return out
+
+
+def _offset_once(path: pathops.Path, delta: float, round_join: bool) -> pathops.Path | None:
     stroke = pathops.Path(path)
     join = pathops.LineJoin.ROUND_JOIN if round_join else pathops.LineJoin.MITER_JOIN
     stroke.stroke(abs(delta) * 2, pathops.LineCap.BUTT_CAP, join, 4)
     stroke.convertConicsToQuads()
     # ストローク輪郭は線が交差する所で自己交差するので、先に整理しないと
     # 「き」の横画のように合成後に塗りが抜ける（tests/test_pipeline.py の回帰テスト参照）
-    # Skia のブール演算は、ごく稀に数値的に解けずに失敗する（はちまるポップ手本・一部ベースで発生）。
-    # 失敗したらその変形は諦めて元の輪郭を返す（1 グリフの太さや角が少し違うだけで済む）。
-    # 失敗の回数は OFFSET_FAILURES で数えて、書き出し時に報告できるようにしている。
+    # 帯（輪郭の両側に幅 |delta|）の面積。整理前の値は ≒ 輪郭の長さ × 2|delta| で、重なりを除くと少し減るだけ
+    band = abs(stroke.area)
     try:
         stroke.simplify(fix_winding=True)
+        if abs(stroke.area) > band * 1.05:
+            return None
         op = pathops.PathOp.UNION if delta > 0 else pathops.PathOp.DIFFERENCE
-        return pathops.op(path, stroke, op, fix_winding=True)
+        out = pathops.op(path, stroke, op, fix_winding=True)
     except pathops.PathOpsError:
-        OFFSET_FAILURES.append(delta)
-        return path
+        return None
+    # 増減は帯の片側分（約半分）のはずなので、帯全体の面積を超えて増減していたら計算が壊れている
+    if abs(abs(out.area) - abs(path.area)) > band:
+        return None
+    return out
 
 
 # 輪郭のオフセットに失敗した回数（builder が書き出しのたびにリセットして数える）

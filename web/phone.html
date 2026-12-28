@@ -1,3 +1,7 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>くせフォント記入帳</title>
 <meta name="claude:search" content="スマホやタブレットの指・ペンで、ひらがな・カタカナ・漢字・英数字を1字ずつ手書きして書き出す記入ページ。手書きの癖からオリジナルフォントを作るアプリ(KuseFont)に取り込む手本データを作る。紙の記入シートの代わり。">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -31,6 +35,7 @@
 }
 * { box-sizing: border-box; }
 body {
+  margin: 0;
   background: var(--paper); color: var(--ink); font-family: var(--font-ui);
   padding-block: 12px 28px;
   padding-left: max(16px, env(safe-area-inset-left, 0px));
@@ -77,6 +82,24 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-size: 11px; background: var(--paper); color: var(--ink);
   border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 @media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } }
+.tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.tools button, .tools select { flex: 1; white-space: nowrap; }
+select { font: inherit; font-size: 14px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-height: 46px; }
+.prompt .ch { font-size: 52px; }
+.pad { width: min(100%, 54vh); justify-self: center; }
+#storage { color: var(--done); font-size: 13px; }
+#storage.warn { color: #c54b28; font-weight: bold; }
+.status:empty { display: none; }
+@media (min-width: 850px) and (orientation: landscape) {
+  .wrap { max-width: 1060px; grid-template-columns: minmax(0,1.4fr) minmax(350px,1fr); align-items: start; }
+  .wrap > * { grid-column: 2; }
+  .wrap .pad { grid-column: 1; grid-row: 1 / span 14; width: min(100%, 90vh); position: sticky; top: 12px; }
+  .wrap .prompt .ch { font-size: 72px; }
+}
+@media (max-width: 460px) {
+  .wrap { gap: 9px; }
+  button { font-size: 13px; padding: 9px 2px; }
+}
 </style>
 
 <div class="wrap">
@@ -85,6 +108,10 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
     <span class="count" id="count">0 / 0</span>
   </header>
   <div class="bar" aria-hidden="true"><i id="barfill"></i></div>
+  <div class="tools">
+    <select id="section" aria-label="字種を選ぶ"></select>
+    <button type="button" id="bBlank">次の未記入へ</button>
+  </div>
 
   <div class="prompt">
     <div class="ch" id="ch" aria-live="polite"></div>
@@ -98,14 +125,20 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
   <div class="row">
     <button id="bPrev" type="button">← 前の字</button>
     <button id="bUndo" type="button">1画戻す</button>
-    <button id="bClear" type="button">全部消す</button>
+    <button id="bClear" type="button">この字を消す</button>
     <button id="bNext" type="button" class="primary">次の字 →</button>
   </div>
-  <div class="status" id="status"></div>
+  <div class="tools">
+    <span id="storage" role="status">このブラウザに自動保存</span>
+    <button id="bSave" type="button" class="primary">JSON を保存</button>
+  </div>
+  <div class="status" id="status" role="status"></div>
+  <p class="note">普段の速さで、枠の中に少し余白を残して書いてください。区切りごとに JSON を保存すると、別の端末でも再開できます。</p>
 
   <details id="dPen">
-    <summary>ペンの太さ</summary>
+    <summary>ペン設定</summary>
     <div>
+      <label><input id="onlyPen" type="checkbox"> ペンのみで書く（手のひらの誤入力を防ぐ）</label>
       <label class="range" for="pen">太さ <span id="penv" style="font-family:var(--font-num)"></span></label>
       <input id="pen" type="range" min="2" max="8" step="0.5" value="3.5">
       <p class="note">紙に書いたときの線の太さに近づけます。0.5mmのペンなら4前後が目安です。全部の字で同じ太さにしてください。</p>
@@ -118,10 +151,12 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
   </details>
 
   <details id="dOut" open>
-    <summary>書き出し</summary>
+    <summary>続きから書く・バックアップ</summary>
     <div>
       <p class="note">全部書かなくても書き出せます。書けた字だけが入ります。書き出したファイルを PC の KuseFont で取り込むと、紙のスキャンと同じように解析できます。</p>
-      <button id="bSave" type="button" class="primary">ファイルに書き出す</button>
+      <button id="bLoad" type="button">保存済みの JSON を読み込む</button>
+      <input id="load" type="file" accept=".json,application/json" hidden>
+      <p class="note">すでに書いた字は残し、未記入の字だけを追加します。</p>
       <button id="bCopy" type="button">JSON をコピー</button>
       <textarea id="ta" readonly hidden aria-label="書き出しデータ"></textarea>
       <button id="bReset" type="button">書いた字を全部消す</button>
@@ -132,7 +167,8 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
 
 <script>
 (function () {
-  const CHARS = Array.from("あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんアイウカキクコサシスセタトノフマムヨルレロン一二三十土王日月木本東京国永人入大八文父小水手子了心寸止正口田回己力九刀ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+  const CHARS = Array.from("あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんアイウカキクコサシスセタトノフマムヨルレロン一二三十土王日月木本東京国永人入大八文父小水手子了心寸止正口田回己力九刀服性別油村呼細部伸指時語強階合花点思共買音雪完岩禁知帳鳴外虹ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+  const sections = [...new Set(CHARS.map(scriptOf))];
   const GLYPH_PX = 192, BASELINE = 0.88;
   const KEY = "kusefont-phone-v1";
   const $ = (id) => document.getElementById(id);
@@ -140,7 +176,7 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
 
   // 状態: 字 -> {strokes:[[ [x,y,t],... ]], png}
   const data = {};
-  let idx = 0, pen = 0.035, cur = null, penSeen = false;
+  let idx = 0, pen = 0.035, cur = null;
   let db = null, dl = null;
 
   function scriptOf(c) {
@@ -218,7 +254,15 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
 
   /* ---------- 保存 ---------- */
   function persistLocal() {
-    try { localStorage.setItem(KEY, JSON.stringify({ pen, idx, data })); } catch (e) {}
+    try {
+      const strokes = Object.fromEntries(Object.entries(data).map(([c,d]) => [c, {strokes:d.strokes}]));
+      localStorage.setItem(KEY, JSON.stringify({ pen, idx, data: strokes }));
+      $("storage").className = "";
+      $("storage").textContent = "このブラウザに保存済み";
+    } catch (e) {
+      $("storage").className = "warn";
+      $("storage").textContent = "自動保存できません。JSON を保存してください";
+    }
   }
   const dbTimers = {};
   function persistDb(ch) {
@@ -245,11 +289,18 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
     const ch = CHARS[idx];
     $("ch").textContent = ch;
     $("script").textContent = scriptOf(ch) + "　" + (idx + 1) + " / " + CHARS.length + " 字目";
-    $("state").textContent = hasInk(ch) ? "書き済み（" + data[ch].strokes.length + "画）。書き直すなら「全部消す」" : "まだ書いていません";
+    $("state").textContent = hasInk(ch) ? "記入済み（" + data[ch].strokes.length + "画）" : "未記入";
+    $("section").replaceChildren();
+    for (const name of sections) {
+      const group = CHARS.filter(c => scriptOf(c) === name);
+      $("section").add(new Option(name + "　" + group.filter(hasInk).length + "/" + group.length, name));
+    }
+    $("section").value = scriptOf(ch);
     const n = doneCount();
     $("count").textContent = n + " / " + CHARS.length;
     $("barfill").style.width = (100 * n / CHARS.length) + "%";
     $("bPrev").disabled = idx === 0;
+    $("bBlank").disabled = n === CHARS.length;
     $("bNext").textContent = idx === CHARS.length - 1 ? "最後の字" : "次の字 →";
     $("bUndo").disabled = !hasInk(ch);
     $("bClear").disabled = !hasInk(ch);
@@ -276,11 +327,23 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
     });
   }
   function go(i) {
+    if (cur) return;
     idx = Math.max(0, Math.min(CHARS.length - 1, i));
     persistLocal(); refresh();
     if ($("dGrid").open) buildGrid();
   }
   function say(t) { $("status").textContent = t; }
+  $("section").onchange = () => {
+    const inGroup = c => scriptOf(c) === $("section").value;
+    const empty = CHARS.findIndex(c => inGroup(c) && !hasInk(c));
+    go(empty >= 0 ? empty : CHARS.findIndex(inGroup));
+  };
+  $("bBlank").onclick = () => {
+    for (let n = 1; n <= CHARS.length; n++) {
+      const j = (idx+n) % CHARS.length;
+      if (!hasInk(CHARS[j])) { go(j); return; }
+    }
+  };
 
   /* ---------- 入力 ---------- */
   function pos(e) {
@@ -290,28 +353,29 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
   }
   const q = (v) => Math.round(v * 10000) / 10000;
   cv.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "pen") penSeen = true;
-    if (e.pointerType === "touch" && penSeen) return;   // ペン使用中の手のひらを無視
+    if (cur || ($("onlyPen").checked && e.pointerType !== "pen")) return;
     if (e.button > 0) return;
     e.preventDefault();
     cv.setPointerCapture(e.pointerId);
     const p = pos(e);
-    cur = { id: e.pointerId, t0: performance.now(), pts: [[q(p[0]), q(p[1]), 0]] };
+    cur = { id: e.pointerId, t0: e.timeStamp, pts: [[q(p[0]), q(p[1]), 0]] };
     draw();
   });
-  cv.addEventListener("pointermove", (e) => {
+  function appendPoints(e) {
     if (!cur || cur.id !== e.pointerId) return;
     e.preventDefault();
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of (evs.length ? evs : [e])) {
       const p = pos(ev), last = cur.pts[cur.pts.length - 1];
       if (Math.hypot(p[0] - last[0], p[1] - last[1]) < 0.002) continue;
-      cur.pts.push([q(p[0]), q(p[1]), Math.round(performance.now() - cur.t0)]);
+      cur.pts.push([q(p[0]), q(p[1]), Math.max(last[2], Math.round(ev.timeStamp - cur.t0))]);
     }
     draw();
-  });
+  }
+  cv.addEventListener("pointermove", appendPoints);
   function endStroke(e) {
     if (!cur || cur.id !== e.pointerId) return;
+    if (e.type === "pointerup") appendPoints(e);
     const ch = CHARS[idx];
     if (!data[ch]) data[ch] = { strokes: [], png: "" };
     data[ch].strokes.push(cur.pts);
@@ -320,6 +384,7 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
   }
   cv.addEventListener("pointerup", endStroke);
   cv.addEventListener("pointercancel", endStroke);
+  cv.addEventListener("lostpointercapture", endStroke);
   cv.addEventListener("contextmenu", (e) => e.preventDefault());
 
   $("bUndo").addEventListener("click", () => {
@@ -342,7 +407,7 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
   $("dGrid").addEventListener("toggle", () => { if ($("dGrid").open) buildGrid(); });
   window.addEventListener("resize", draw);
   window.addEventListener("keydown", (e) => {
-    if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     if (e.key === "ArrowRight") go(idx + 1);
     if (e.key === "ArrowLeft") go(idx - 1);
   });
@@ -363,8 +428,16 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
     const n = doneCount();
     if (!n) { say("まだ1字も書いていません。"); return; }
     const json = exportJson();
-    const name = "kusefont-phone-" + new Date().toISOString().slice(0, 10) + ".json";
-    if (!dl) { $("ta").hidden = false; $("ta").value = json; say("この環境ではファイル保存が使えません。下のテキストをコピーしてください。"); return; }
+    const name = "kusefont-" + n + "字-" + new Date().toISOString().slice(0,19).replace(/:/g,"-") + ".json";
+    if (!dl) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([json], {type:"application/json"}));
+      a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      say(n + "字分の保存を開始しました。ダウンロード先を確認してください。");
+      return;
+    }
     try { await dl.save({ filename: name, data: json }); say(n + " 字を書き出しました（" + name + "）。"); }
     catch (e) { say(e && e.code === "declined" ? "保存をやめました。" : "保存できませんでした。「JSON をコピー」を使ってください。"); }
   });
@@ -375,6 +448,35 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
     try { await navigator.clipboard.writeText(json); say(n + " 字ぶんをコピーしました。"); }
     catch (e) { $("ta").hidden = false; $("ta").value = json; $("ta").select(); say("下のテキストを全選択してコピーしてください。"); }
   });
+  $("bLoad").onclick = () => $("load").click();
+  function restore(doc) {
+    if (!doc || doc.format !== "kusefont-phone" || !doc.chars) throw Error("形式");
+    const incoming = [];
+    for (const [ch, item] of Object.entries(doc.chars)) {
+      if (!CHARS.includes(ch) || hasInk(ch)) continue;
+      const strokes = item?.strokes;
+      if (!Array.isArray(strokes) || !strokes.length || !strokes.every(s =>
+          Array.isArray(s) && s.length && s.every(p =>
+            Array.isArray(p) && p.length === 3 && p.every(Number.isFinite) &&
+            p[0] >= -.05 && p[0] <= 1.05 && p[1] >= -.05 && p[1] <= 1.05 && p[2] >= 0))) {
+        throw Error("筆跡");
+      }
+      incoming.push([ch,strokes]);
+    }
+    if (!incoming.length) { say("追加できる未記入の字がありません。"); return; }
+    if (!doneCount() && doc.pen >= .02 && doc.pen <= .08) pen = Number(doc.pen);
+    for (const [ch,strokes] of incoming) data[ch] = {strokes, png:renderPng(strokes)};
+    const next = CHARS.findIndex(c => !hasInk(c));
+    go(next < 0 ? 0 : next);
+    say(incoming.length + "字を追加しました。記入済みの字はそのままです。");
+  }
+  $("load").onchange = async () => {
+    const f = $("load").files[0];
+    if (!f) return;
+    try { restore(JSON.parse(await f.text())); }
+    catch { say("読み込めませんでした。記入帳で保存した JSON を選んでください。"); }
+    finally { $("load").value = ""; }
+  };
   let armed = false;
   $("bReset").addEventListener("click", () => {
     if (!armed) { armed = true; $("resetNote").hidden = false; setTimeout(() => { armed = false; $("resetNote").hidden = true; }, 4000); return; }
@@ -389,6 +491,7 @@ textarea { width: 100%; min-height: 90px; font-family: var(--font-num); font-siz
       if (s.pen) pen = s.pen;
       if (Number.isInteger(s.idx)) idx = Math.max(0, Math.min(CHARS.length - 1, s.idx));
       Object.assign(data, s.data || {});
+      for (const c of CHARS) if (hasInk(c)) data[c].png = renderPng(data[c].strokes);
     }
   } catch (e) {}
   refresh();
