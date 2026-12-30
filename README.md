@@ -108,7 +108,7 @@ kusefont bench samples\handwriting\*.ttf --pool fonts                 # 手書�
 ## ライセンスについて
 
 - 本アプリのソースコードは [MIT ライセンス](LICENSE) です。
-- `src/kusefont/hitsujun.py` は同じ作者の別プロジェクト fude（MIT）から取り込んだものです。
+- `src/kusefont/hitsujun.py` は同じ作者の別プロジェクト fudeutsushi（MIT）から取り込んだものです。
 - 生成されるフォントはベースフォントの派生物です。ベースフォントのライセンス（多くは SIL OFL 1.1）に従います。
   出力フォントの name テーブルには、ベースのライセンス文と改変元を記録します。
 - OFL の Reserved Font Name の規定により、出力フォントにはベースフォントと異なる名前を付ける必要があります（アプリ側で強制しています）。
