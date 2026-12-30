@@ -7,6 +7,7 @@ from dataclasses import replace
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 import pathops
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.cu2quPen import Cu2QuPen
@@ -38,6 +39,31 @@ def _check_family_name(base_family: str, new_family: str) -> None:
         raise ValueError(f"フォント名にベースフォント名（{base_family}）を含めないでください。")
 
 
+GAP_KEEP = 0.5   # 太らせるとき、画の間のすき間（狭い方から 20% の所）の半分は白く残す
+GAP_PX = 192
+
+
+def _weight_cap(base, ch: str) -> float:
+    """字 ch を片側に太らせてよい量の上限（em 比）。画の間のすき間の狭さから決める。
+    背景の骨格（すき間の中心線）上で、画までの距離（すき間の半分の幅）を測り、狭い方から 20% の値を使う。"""
+    import cv2
+    from skimage.morphology import skeletonize
+    from .fonts import render_glyph
+
+    g = render_glyph(base, ch, GAP_PX) > 127
+    if g.sum() < 10:
+        return float("inf")
+    ys, xs = np.nonzero(g)
+    inside = np.zeros_like(g)
+    inside[ys.min():ys.max() + 1, xs.min():xs.max() + 1] = True
+    white = ~g
+    dt = cv2.distanceTransform(white.astype(np.uint8), cv2.DIST_L2, 5)
+    v = dt[skeletonize(white) & inside]
+    if len(v) < 10:
+        return float("inf")
+    return GAP_KEEP * float(np.percentile(v, 20)) / GAP_PX
+
+
 def build_font(
     base: FontFace,
     estimate: StyleEstimate,
@@ -58,11 +84,15 @@ def build_font(
     warp_strength: float = 0.0,
     shape_strength: float = 0.0,
     part_strength: float = 0.0,
+    warp_fields: dict | None = None,
 ) -> Path:
     """weight を渡すと、書き手の線の太さの代わりに全グリフをその量（em 比、片側）だけ太らせる。
     太さは筆記具で決まり癖ではないので、太さ違いのセットを作るときに使う。
     style_name が Regular 以外なら、ファミリー名に太さを付けた別ファミリーにし、
-    typographic family（name ID 16/17）でひとまとめにする。"""
+    typographic family（name ID 16/17）でひとまとめにする。
+    warp_fields（字 → 変位場。前の太さで作ったときの _warp.FIELDS）を渡すと、手書きに寄せる変形を
+    計算し直さず、その字にだけ同じ変位場を使う。太さ違いのセットで、線の太さによって変形の採否や
+    動かし方が変わり、同じ字が太さごとに違う形になるのを防ぐ。"""
     src = open_face(base)
     _check_family_name(base.family, family_name)
 
@@ -81,8 +111,10 @@ def build_font(
 
     from . import transform as _transform
     _transform.OFFSET_FAILURES.clear()
+    _transform.ROUND_SKIPPED.clear()
     from . import warp as _warp
     _warp.APPLIED.clear()
+    _warp.FIELDS.clear()
     from . import parts as _parts
     _parts.APPLIED.clear()
     part_lib = []
@@ -116,7 +148,9 @@ def build_font(
         # フォント全体を size_norm で割る（字種間の大きさの比と、字面と字間の比は変わらない）
         params = replace(params, size_scale=params.size_scale / size_norm, tracking=params.tracking / size_norm)
         if weight is not None:
-            params = replace(params, weight_delta=weight)
+            # 画の込み入った字（轟・襲など）は、画の間のすき間が埋まらない範囲までしか太らせない
+            wd_ch = min(weight, _weight_cap(base, ch)) if weight > 0 and ch else weight
+            params = replace(params, weight_delta=wd_ch)
 
         path = pathops.Path()
         glyphset[name].draw(path.getPen(glyphSet=glyphset))
@@ -143,7 +177,15 @@ def build_font(
                 path = align_parts(path, ch, estimate.stroke_parts.get(ch), strength)
             if warp_glyphs and warp_strength > 0 and ch in warp_glyphs:
                 # 書いた字は、字の中の形（角・曲がり・画の配置）も手書きに寄せる
-                warped = _warp.warp_path(path, frame, warp_glyphs[ch], warp_strength)
+                if warp_fields is None:
+                    flow = _warp.warp_flow(path, frame, warp_glyphs[ch], warp_strength)
+                else:
+                    flow = warp_fields.get(ch)
+                warped = None if flow is None else _warp.apply_flow(path, frame, flow)
+                if warped is None:
+                    warped = path
+                elif warp_fields is None:
+                    _warp.FIELDS[ch] = flow
                 if warped is not path:
                     _warp.APPLIED.append(ch)
                 path = warped

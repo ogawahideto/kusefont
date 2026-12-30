@@ -509,3 +509,43 @@ def test_weight_set(jp_face, tmp_path):
         assert f["name"].getDebugName(17) == style
         ink[style] = int((render_glyph(FontFace(str(out), 0, "TestHand", style, True), "永") > 0).sum())
     assert ink["Bold"] > ink["Light"] * 1.3
+
+
+def test_bold_keeps_gaps_in_dense_kanji(jp_face, tmp_path):
+    """太らせても、画の込み入った字（轟）は画の間のすき間が埋まらず、口のような字は十分太る。"""
+    import cv2
+    import numpy as np
+    from kusefont.builder import build_font
+    from kusefont.fonts import FontFace, render_glyph
+    from kusefont.style import StyleEstimate, StyleParams
+
+    def holes(img):
+        cnts, hier = cv2.findContours((img > 127).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        return 0 if hier is None else sum(1 for c, h in zip(cnts, hier[0]) if h[3] >= 0 and cv2.contourArea(c) >= 4)
+
+    est = StyleEstimate(StyleParams())
+    out = build_font(jp_face, est, tmp_path / "bold.ttf", "TestHand", charset="轟口", weight=0.03)
+    face = FontFace(str(out), 0, "TestHand", "", True)
+    base, bold = render_glyph(jp_face, "轟"), render_glyph(face, "轟")
+    assert holes(bold) >= holes(base) - 1, (holes(base), holes(bold))
+    ink = (render_glyph(face, "口") > 127).sum() / (render_glyph(jp_face, "口") > 127).sum()
+    assert ink > 1.3, ink
+
+
+def test_offset_does_not_fill_counters_klee(tmp_path):
+    """Klee One で太らせて角を丸めても、帳・塙・蘭の画の間や穴が塗りつぶされない（Skia の取り違えを弾く）。"""
+    import cv2
+    from pathlib import Path
+    from kusefont.fonts import FontFace, list_faces
+    klee = Path(__file__).resolve().parents[1] / "fonts" / "KleeOne" / "KleeOne-Regular.ttf"
+    if not klee.exists():
+        pytest.skip("fonts/KleeOne が無い")
+    base = list_faces(klee)[0]
+    est = StyleEstimate(StyleParams(round_out=0.0052, round_in=0.0052))
+    est.base_stroke_width = 0.052
+    out = build_font(base, est, tmp_path / "m.ttf", "TestHand", charset="帳塙蘭", weight=0.009)
+    face = FontFace(str(out), 0, "TestHand", "", True)
+    for ch in "帳塙蘭":
+        img = render_glyph(face, ch, 128) > 127
+        thick = cv2.distanceTransform(img.astype(np.uint8), cv2.DIST_L2, 5).max()
+        assert thick < 7.0, (ch, thick)  # 正常なら 6 前後。塗りつぶされると 13〜19

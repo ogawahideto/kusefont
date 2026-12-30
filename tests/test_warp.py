@@ -166,7 +166,7 @@ def test_box_taper_roundtrip(jp_face, realistic):
 
 def test_box_taper_applies_to_boxes_only(jp_face, tmp_path):
     """中が空の四角（口・呼の口）だけが台形になり、中に画のある四角（日）は変わらない。"""
-    from kusefont.boxes import taper
+    from kusefont.boxes import _hole_masks, taper
     from kusefont.builder import build_font
     from kusefont.fonts import FontFace
     from kusefont.style import StyleEstimate, StyleParams
@@ -175,6 +175,58 @@ def test_box_taper_applies_to_boxes_only(jp_face, tmp_path):
         est = StyleEstimate(StyleParams(), box_tapers=tp)
         f = build_font(jp_face, est, tmp_path / f"{k}.ttf", "TestHand", charset="口日")
         face = FontFace(str(f), 0, "TestHand", "", True)
-        out[k] = {c: taper(render_glyph(face, c)) for c in "口日"}
-    assert out["on"]["口"] - out["off"]["口"] == pytest.approx(-0.3, abs=0.08), out
+        # 中が空の四角は内側の白い部分の形で測る（boxes.measure と同じ）。日は外枠で測る
+        out[k] = {"口": taper(_hole_masks(render_glyph(face, "口"))[0][2]), "日": taper(render_glyph(face, "日"))}
+    assert out["on"]["口"] - out["off"]["口"] == pytest.approx(-0.3, abs=0.05), out
     assert abs(out["on"]["日"] - out["off"]["日"]) < 0.02, out
+
+
+def test_field_moves_middle_of_long_edges(jp_face, tmp_path):
+    """角にしか点のない長い辺（口の縦画）も、途中が変位場に従って曲がる（SubdividePen）。"""
+    from kusefont.builder import build_font
+    from kusefont.fonts import FontFace
+    from kusefont.style import StyleEstimate, StyleParams
+    rows = np.zeros((8, 8, 2))
+    rows[..., 0] = 0.05 * np.sin(np.pi * (np.arange(8) + 0.5) / 8)[:, None]  # 中ほどの行だけ右へ
+    est = StyleEstimate(StyleParams(), shape_fields={"kanji": rows.tolist()})
+    out = build_font(jp_face, est, tmp_path / "on.ttf", "TestHand", charset="口", shape_strength=1.0)
+    img = render_glyph(FontFace(str(out), 0, "TestHand", "", True), "口")
+    ys = np.nonzero(img.sum(axis=1))[0]
+    y0, y1 = ys.min(), ys.max()
+    def left(y):
+        return np.nonzero(img[y] > 127)[0].min()
+    top, mid = left(y0 + (y1 - y0) // 8), left((y0 + y1) // 2)
+    # 縦画の中ほどが上端より右へ出る（分けないと両端しか動かず、まっすぐのまま）
+    assert mid - top >= 0.02 * img.shape[0], (top, mid)
+
+
+def test_warp_fields_shared_across_weights(jp_face, tmp_path):
+    """前の太さの変位場（warp_fields）を渡すと、計算し直さず同じ字に同じ動かし方で変形する（太さ違いで形を揃える）。"""
+    from kusefont import warp as W
+    from kusefont.builder import build_font
+    from kusefont.fonts import FontFace
+    from kusefont.style import StyleEstimate, StyleParams
+
+    def centroid(path, ch, **kw):
+        out = build_font(jp_face, est, tmp_path / f"{path}.ttf", "TestHand", charset="口あ", **kw)
+        img = render_glyph(FontFace(str(out), 0, "TestHand", "", True), ch) > 127
+        ys, xs = np.nonzero(img)
+        return np.array([xs.mean(), ys.mean()])
+
+    est = StyleEstimate(StyleParams())
+    hand = {"口": _bend(render_glyph(jp_face, "口"), 0.04), "あ": render_glyph(jp_face, "あ")}
+    centroid("r", "口", warp_glyphs=hand, warp_strength=1.0)
+    fields = dict(W.FIELDS)
+    assert "口" in fields
+    shifts = []
+    for w in (-0.004, 0.012):
+        plain = centroid(f"p{w}", "口", weight=w)
+        moved = centroid(f"w{w}", "口", weight=w, warp_glyphs=hand, warp_strength=1.0, warp_fields=fields)
+        assert set(W.APPLIED) == set(fields)
+        shifts.append(moved - plain)
+    assert np.abs(shifts[0]).max() > 1.0  # 変形が効いている
+    assert np.abs(shifts[0] - shifts[1]).max() < 0.5, shifts  # 太さが違っても同じだけ動く
+    # 渡した集合に無い字は変形しない
+    build_font(jp_face, est, tmp_path / "none.ttf", "TestHand", charset="口あ", weight=0.012,
+               warp_glyphs=hand, warp_strength=1.0, warp_fields={})
+    assert W.APPLIED == []

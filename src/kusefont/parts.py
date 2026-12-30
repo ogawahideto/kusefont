@@ -213,6 +213,7 @@ def apply_part_fields(path, frame, matches, strength: float, px: int):
     import pathops
     from .config import BASELINE_RATIO
     from .transform import MappedPen
+    from . import warp as _warp
     from .warp import _sample
 
     if strength <= 0 or not matches or len(path) == 0:
@@ -249,7 +250,7 @@ def apply_part_fields(path, frame, matches, strength: float, px: int):
             return (pt[0] + strength * dx / s, pt[1] - strength * dy / s)
 
     out = pathops.Path()
-    src.draw(PartPen(out.getPen()))
+    src.draw(_warp._pen(PartPen(out.getPen()), _warp.SUBDIVIDE * frame.upm))
     try:
         out.simplify(fix_winding=True, clockwise=True)
     except pathops.PathOpsError:

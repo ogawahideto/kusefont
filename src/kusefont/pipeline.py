@@ -146,7 +146,7 @@ class Project:
     def build(self, out_path: str | Path, progress=None, *, phone_endings=None,
               directions=None, direction_width=False, weight=None, style_name="Regular",
               weight_class=400, warp_strength=0.0, shape_strength=0.0,
-              part_strength=0.0) -> Path:
+              part_strength=0.0, warp_fields=None) -> Path:
         if self.base is None or self.estimate is None:
             raise ValueError("先に解析を実行してください。")
         from . import transform
@@ -156,7 +156,8 @@ class Project:
                          phone_endings=phone_endings, directions=directions, direction_width=direction_width,
                          weight=weight, style_name=style_name, weight_class=weight_class,
                          warp_glyphs=self.glyphs if warp_strength > 0 else None, warp_strength=warp_strength,
-                         shape_strength=shape_strength, part_strength=part_strength)
+                         shape_strength=shape_strength, part_strength=part_strength,
+                         warp_fields=warp_fields)
         n_fail = len(transform.OFFSET_FAILURES)
         self.warnings = [f"{n_fail} 箇所で輪郭の加工に失敗し、元の形のまま残しました"] if n_fail else []
         return out

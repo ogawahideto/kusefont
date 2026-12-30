@@ -22,7 +22,15 @@ from fontTools.pens.basePen import BasePen
 from skimage.morphology import skeletonize
 
 from .config import BASELINE_RATIO
-from .transform import GlyphFrame, MappedPen
+from .transform import GlyphFrame, MappedPen, SubdividePen
+
+# 輪郭を動かす前に、長い直線・曲線をこの長さ（em 比）以下に分ける。
+# 角にしか点のない長い辺は、分けないと両端しか動かず、途中が変位場に従わない
+SUBDIVIDE = 0.03
+
+
+def _pen(mapped, step: float):
+    return SubdividePen(mapped, step) if step > 0 else mapped
 
 SMOOTH = 0.05     # 変位場をぼかす幅（記入枠の一辺比）。小さいと線がうねり、大きいと癖が薄まる
 MAX_SHIFT = 0.10  # 動かす量の上限（記入枠の一辺比）
@@ -31,6 +39,7 @@ PAD = 0.25        # 記入枠の外（ディセンダーなど）も扱えるよ
 
 # 直近の build で変形した字（確認用）
 APPLIED: list[str] = []
+FIELDS: dict = {}  # 手書きに寄せる変形を使った字 → その変位場（太さ違いで使い回す）
 
 
 class _FlattenPen(BasePen):
@@ -178,20 +187,33 @@ def _closeness(a: np.ndarray, b: np.ndarray) -> float:
     return _iou(cv2.GaussianBlur(a, (0, 0), k) > 64, cv2.GaussianBlur(b, (0, 0), k) > 64)
 
 
-def warp_path(path: pathops.Path, frame: GlyphFrame, user: np.ndarray, strength: float) -> pathops.Path:
-    """path（変形済みのベースの字）の形を手書き user に寄せる。良くならなければ path を返す。"""
+def warp_flow(path: pathops.Path, frame: GlyphFrame, user: np.ndarray, strength: float):
+    """path を手書き user に寄せる変位場（画素単位、画素数 px の格子）を返す。
+    手本に近づかない・線がつぶれるなら None。"""
     if strength <= 0 or len(path) == 0 or user is None:
-        return path
+        return None
     px = user.shape[0]
     base = rasterize(path, frame, px)
     if not base.any():
-        return path
+        return None
     width = max(2.0, _stroke_px(base))
     base_r = redraw(base, width)
     target = target_image(_padded(user), base_r, width)
     if target is None:
-        return path
+        return None
     flow = flow_field(base_r, target) * strength
+    out = apply_flow(path, frame, flow)
+    if out is None:
+        return None
+    if _closeness(redraw(rasterize(out, frame, px), width), target) <= _closeness(base_r, target) + 0.01:
+        return None
+    return flow
+
+
+def apply_flow(path: pathops.Path, frame: GlyphFrame, flow: np.ndarray):
+    """変位場 flow（余白付きの作業画像の格子）で path の輪郭点を動かす。
+    面積が大きく変わる（線がつぶれた・裏返った）なら None。"""
+    px = round(flow.shape[0] / (1 + 2 * PAD))
     to_px = _to_px(frame, px)
     scale = frame.upm / px
 
@@ -203,17 +225,22 @@ def warp_path(path: pathops.Path, frame: GlyphFrame, user: np.ndarray, strength:
             return (pt[0] + float(fx[0]) * scale, pt[1] - float(fx[1]) * scale)
 
     out = pathops.Path()
-    path.draw(WarpPen(out.getPen()))
+    path.draw(_pen(WarpPen(out.getPen()), SUBDIVIDE * frame.upm))
     try:
         out.simplify(fix_winding=True, clockwise=True)
     except pathops.PathOpsError:
-        return path
-    # 面積が大きく変わった（線がつぶれた・裏返った）字や、手本に近づかない字は使わない
+        return None
     if not 0.8 < abs(out.area) / max(abs(path.area), 1) < 1.25:
-        return path
-    if _closeness(redraw(rasterize(out, frame, px), width), target) <= _closeness(base_r, target) + 0.01:
-        return path
+        return None
     return out
+
+
+def warp_path(path: pathops.Path, frame: GlyphFrame, user: np.ndarray, strength: float) -> pathops.Path:
+    """path（変形済みのベースの字）の形を手書き user に寄せる。良くならなければ path を返す。"""
+    flow = warp_flow(path, frame, user, strength)
+    if flow is None:
+        return path
+    return apply_flow(path, frame, flow)
 
 
 # --- 未記入字へ伝える（NEXT_STEPS の C）-------------------------------------
@@ -346,7 +373,7 @@ def apply_mean_field(path: pathops.Path, field: list, strength: float) -> pathop
             return (pt[0] + float(d[0]) * w, pt[1] - float(d[1]) * h)
 
     out = pathops.Path()
-    path.draw(FieldPen(out.getPen()))
+    path.draw(_pen(FieldPen(out.getPen()), SUBDIVIDE * max(w, h)))
     try:
         out.simplify(fix_winding=True, clockwise=True)
     except pathops.PathOpsError:

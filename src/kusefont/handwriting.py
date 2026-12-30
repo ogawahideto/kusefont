@@ -6,6 +6,7 @@ from PIL import Image, ImageDraw, ImageFont
 import numpy as np
 
 from . import config, matching
+from . import warp as _warp
 from .fonts import discover_fonts, has_glyph, suits_japanese
 from .io_utils import imwrite
 from .pipeline import Project
@@ -80,16 +81,23 @@ def create(source: Path, root: Path, fonts: Path, family: str, log=print) -> Pat
     readable_defaults(project)
     project.save()
     est = project.estimate
-    outs = []
-    for k, (style, weight_class, stroke) in enumerate(WEIGHTS):
-        def progress(i, total, style=style):
+    # Regular を先に作り、手書きに寄せる変形（どの字に使い、どう動かすか）を他の太さでも同じにする
+    # （太さごとに計算すると、線の太さで変位が変わり、同じ字が太さによって違う形になる）
+    order = sorted(range(len(WEIGHTS)), key=lambda k: WEIGHTS[k][0] != "Regular")
+    outs: list[Path | None] = [None] * len(WEIGHTS)
+    warp_fields = None
+    for n, k in enumerate(order):
+        style, weight_class, stroke = WEIGHTS[k]
+        def progress(i, total, style=style, n=n):
             if i % 1000 == 0 or i == total:
-                log(f"{style}（{k + 1}/{len(WEIGHTS)}）生成中　{i} / {total}")
-        outs.append(project.build(root / f"{family}-{style}.ttf", progress,
-                                  weight=(stroke - est.base_stroke_width) / 2,
-                                  style_name=style, weight_class=weight_class,
-                                  warp_strength=WARP_STRENGTH, shape_strength=SHAPE_STRENGTH,
-                                  part_strength=PART_STRENGTH))
+                log(f"{style}（{n + 1}/{len(WEIGHTS)}）生成中　{i} / {total}")
+        outs[k] = project.build(root / f"{family}-{style}.ttf", progress,
+                                weight=(stroke - est.base_stroke_width) / 2,
+                                style_name=style, weight_class=weight_class,
+                                warp_strength=WARP_STRENGTH, shape_strength=SHAPE_STRENGTH,
+                                part_strength=PART_STRENGTH, warp_fields=warp_fields)
+        if warp_fields is None:
+            warp_fields = dict(_warp.FIELDS)
         for warning in project.warnings:
             log(f"{style}: {warning}")
     missing = "".join(c for c in config.CHARSETS["jis1"] if not has_glyph(project.base, c))

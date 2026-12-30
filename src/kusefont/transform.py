@@ -57,10 +57,10 @@ class SubdividePen(FilterPen):
     def __init__(self, outPen, step: float):
         super().__init__(outPen)
         self.step = max(step, 1.0)
-        self._cur = None
+        self._cur = self._start = None
 
     def moveTo(self, pt):
-        self._cur = pt
+        self._cur = self._start = pt
         self._outPen.moveTo(pt)
 
     def lineTo(self, pt):
@@ -101,12 +101,19 @@ class SubdividePen(FilterPen):
             self._cur = e
 
     def closePath(self):
+        # 閉じるときの暗黙の直線（最後の点 → 始点）も分ける。分けないと、その辺だけ両端しか動かない
+        if self._cur is not None and self._start is not None and self._cur != self._start:
+            x0, y0 = self._cur
+            x1, y1 = self._start
+            n = max(1, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / self.step)))
+            for i in range(1, n):
+                self._outPen.lineTo((x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n))
         self._outPen.closePath()
-        self._cur = None
+        self._cur = self._start = None
 
     def endPath(self):
         self._outPen.endPath()
-        self._cur = None
+        self._cur = self._start = None
 
 
 class DisplacePen(MappedPen):
@@ -188,11 +195,16 @@ def _offset_once(path: pathops.Path, delta: float, round_join: bool) -> pathops.
         out = pathops.op(path, stroke, op, fix_winding=True)
     except pathops.PathOpsError:
         return None
-    # 増減は帯の片側分（約半分）のはずなので、帯全体の面積を超えて増減していたら計算が壊れている
-    if abs(abs(out.area) - abs(path.area)) > band:
+    # 増減は帯の片側分（約半分）に、輪郭ごとの角の回り込み（最大で π·delta² ずつ）を足した程度のはず。
+    # Skia は帯の向きを取り違え、穴（高の口など）や斜めの画の間を塗りつぶすことがある（帳・塙・蘭が潰れた）。
+    # そのときは帯の 0.55〜0.9 倍ほど増減するので、見込みを BAND_SLACK 以上超えたら壊れているとみなしてやり直す
+    expect = band / 2 + math.pi * delta * delta * len(list(path.contours))
+    if abs(abs(out.area) - abs(path.area)) > expect + BAND_SLACK * band:
         return None
     return out
 
+
+BAND_SLACK = 0.03  # オフセットでの面積の増減が見込みを超えてよい量（帯の面積に対する比）
 
 # 輪郭のオフセットに失敗した回数（builder が書き出しのたびにリセットして数える）
 OFFSET_FAILURES: list[float] = []
@@ -211,9 +223,50 @@ def round_corners(path: pathops.Path, params: StyleParams, frame: GlyphFrame) ->
     if r_out >= 1:
         path = _offset(_offset(path, -r_out), r_out, round_join=True)
     # クロージング：丸め継ぎで太らせる → 細らせる（凹角だけが半径 r で丸まる）
+    # クロージングは幅 2r より狭いすき間や、斜めの画どうしが作る鋭い谷も埋めてしまう（帳・蘭・塙などが潰れた）。
+    # 足された部分が角の丸みにしては厚すぎる字では、凹角の丸めをやめる
     if r_in >= 1:
-        path = _offset(_offset(path, r_in, round_join=True), -r_in)
+        closed = _offset(_offset(path, r_in, round_join=True), -r_in)
+        if _fills_gaps(path, closed, r_in):
+            ROUND_SKIPPED.append(r_in)
+        else:
+            path = closed
     return path
+
+
+FILL_LIMIT = 0.45  # 足された部分の最大の厚み（内接円の半径）が r のこの倍を超えたら、すき間を埋めたとみなす
+# 凹角の丸めをやめた回数（確認用。builder が書き出しのたびにリセットする）
+ROUND_SKIPPED: list[float] = []
+
+
+def _fills_gaps(before: pathops.Path, after: pathops.Path, r: float) -> bool:
+    """after − before（クロージングで足された部分）が、角の丸みより厚い塊を含むか。
+    直角の角の丸みで足される部分の厚みは r の 0.2 倍ほど。すき間や鋭い谷を埋めるとそれより厚くなる。"""
+    import cv2
+    import numpy as np
+    from .warp import _FlattenPen
+
+    try:
+        diff = pathops.op(after, before, pathops.PathOp.DIFFERENCE, fix_winding=True)
+    except pathops.PathOpsError:
+        return True
+    if abs(diff.area) < r * r * 0.05:
+        return False
+    s = 6.0 / r  # 半径 r が 6 画素になる倍率
+    x0, y0, x1, y1 = diff.bounds
+    w, h = int((x1 - x0) * s) + 4, int((y1 - y0) * s) + 4
+    if w * h > 4_000_000:
+        return False
+    pen = _FlattenPen()
+    diff.draw(pen)
+    polys = [np.round((np.array(poly) - (x0, y0)) * s * 16 + 32).astype(np.int32)
+             for poly in pen.polys if len(poly) > 2]
+    if not polys:
+        return False
+    img = np.zeros((h, w), np.uint8)
+    cv2.fillPoly(img, polys, 255, lineType=cv2.LINE_8, shift=4)
+    thick = float(cv2.distanceTransform(img, cv2.DIST_L2, 5).max()) / s
+    return thick > FILL_LIMIT * r
 
 
 def affine_for(params: StyleParams, frame: GlyphFrame,
