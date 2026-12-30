@@ -9,12 +9,22 @@ description = "手書きの癖を解析し、既存のオープンフォント�
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+authors = [{ name = "Hideto Ogawa" }]
+keywords = ["font", "handwriting", "japanese", "opentype", "ofl"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Natural Language :: Japanese",
+    "Topic :: Text Processing :: Fonts",
+]
 dependencies = [
     # opencv-python ではなく headless 版を使う（PySide6 の Qt プラグインと衝突するため）
     "opencv-python-headless>=4.8",
     "numpy>=1.26",
     "pillow>=10.0",
     "scikit-image>=0.22",
+    "scipy>=1.11",
     "fonttools>=4.47",
     "skia-pathops>=0.8",
     "PySide6>=6.6",

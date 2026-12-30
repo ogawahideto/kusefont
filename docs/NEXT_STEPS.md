@@ -110,10 +110,10 @@
 
 ## 6. Windows での始め方
 
-1. `C:\Users\hidet\git\kusefont` で PowerShell を開き、`scripts\setup.ps1`、`scripts\get_fonts.ps1`、`python -m pytest` を順に実行する（Windows では初回で、まだ未検証）。
+1. リポジトリのフォルダで PowerShell を開き、`scripts\setup.ps1`、`scripts\get_fonts.ps1`、`python -m pytest` を順に実行する（Windows では初回で、まだ未検証）。
 2. 同じフォルダで Claude Code を起動する。`CLAUDE.md` を自動で読む。
 3. 最初の指示の例：「`docs/NEXT_STEPS.md` の A-1 から実装して。`pytest` と `bench` で効果を確認して」。
-4. 実データ（`samples\phone_20261218.json`）は git に入らない。続きを書いたら同じ場所に置き直す。
+4. 実データ（`samples\` 以下の手書き JSON など）は git に入らない（`.gitignore`）。続きを書いたら同じ場所に置き直す。
 
 ## 7. はね・はらい・とめの変形（優先度を上げる）
 

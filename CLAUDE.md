@@ -25,7 +25,7 @@ powershell -ExecutionPolicy Bypass -File scripts\get_fonts.ps1
 .\.venv\Scripts\Activate.ps1
 python -m kusefont            # GUI 起動
 python -m pytest              # テスト
-kusefont demo --font fonts\NotoSansJP-VF.ttf --out out\demo --realistic   # 紙なしで全工程を試す
+kusefont demo --font fonts\NotoSansJP\NotoSansJP[wght].ttf --out out\demo --realistic   # 紙なしで全工程を試す
 ```
 
 Python は 3.11〜3.13（推奨 3.12）。
@@ -35,7 +35,7 @@ Python は 3.11〜3.13（推奨 3.12）。
 - **変更したら `python -m pytest` を必ず通す。** 合成スキャン（`simulate.py`）で「既知の癖を与えて、解析で復元できるか」を往復テストしている。アルゴリズムを変えたらまずこれを確認する。
 - `FakeHand.realistic()` は字ごとのばらつき・線のうねり（elastic distortion）・筆圧による線幅変化・インクのムラを加えたプリセット。精度に関わる変更はこの条件でも確認する。
   現状の精度（4 条件 × 3 シード）: 傾き ±1.6°、右上がり ±1.4°、横幅・大きさ ±2.3% 以内。
-- **手書き風フォントでのベンチマーク**：`kusefont bench samples\handwriting\*.ttf --base fonts\NotoSansJP-VF.ttf`
+- **手書き風フォントでのベンチマーク**：`kusefont bench samples\handwriting\*.ttf --base fonts\NotoSansJP\NotoSansJP[wght].ttf`
   手書き風の OFL フォント（Klee One・よもぎ・はちまるポップ・Zen Kurenaido、`get_fonts.ps1` で取得）を正解にして、
   癖の転写で手本にどれだけ近づくか（形状距離・重なり率）を測る。変形の改善はこの数値で評価する。
   現状（記入シート 166 字・Noto Sans JP ベース、2026-12-28 に Windows で計測）: 重なり率の平均改善 +0.191、英数字の余白誤差 0.043 → 0.020 em、全角の余白誤差 0.056 → 0.033 em、角の誤差 2.3 → 1.75。`tests` にも退行チェックがある（samples/handwriting があるときだけ実行）。

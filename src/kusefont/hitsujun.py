@@ -1,6 +1,6 @@
 """ひらがな・カタカナ・数字の筆順の手本（画ごとの点列）と、筆跡・骨格との照合。
 
-fude（D:\\genai\\fude、MIT License, Copyright (c) 2026 Hideto Ogawa）の hitsujun.py をそのまま取り込んだもの。
+同じ作者の筆文字プロジェクト fude（MIT License, Copyright (c) 2026 Hideto Ogawa）の hitsujun.py をそのまま取り込んだもの。
 standard.py が画の種類と向きの範囲しか持たないのに対し、こちらは画ごとの座標を持つので、
 続け書きで 1 本になった線のどの部分がどの画かを照合できる。phone.py の終筆判定の補正に使う。
 手本や照合を直すときは fude 側と食い違わないよう注意する。

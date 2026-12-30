@@ -2,10 +2,29 @@
 
 自分の手書き文字を解析して、その「癖」を既存のオープンフォントに適用し、オリジナルフォントを作る Windows アプリです。
 
-日本語フォントは数千字以上あるため、全部を手書きするのは大変です。KuseFont は 166 字だけ書いてもらい、
-そこから傾き・右上がり・太さ・字面のバランス・字間・角の丸みなどの癖を数値化して、ベースフォントの全グリフに転写します。
+日本語フォントは数千字以上あるため、全部を手書きするのは大変です。KuseFont は 196 字だけ書いてもらい、
+そこから傾き・右上がり・字面のバランス・字間・角の丸み・四角の台形・字の中の形などの癖を数値化して、
+ベースフォント（SIL OFL などのオープンフォント）の JIS 第 1 水準までの全グリフに転写します。
+線の太さは筆記具で決まるので癖としては扱わず、Light / Regular / Medium / Bold の 4 つの太さをセットで作ります。
 
-## 使い方
+**設計方針：静的解析が主、AI は補助。** 癖の数値化とフォント変形は OpenCV / scikit-image / fontTools / skia-pathops による
+決定的な処理です。AI（ONNX）が無くても全機能が動きます。
+
+![出力例](docs/images/sample.png)
+
+## いちばん簡単な使い方（液タブ・スマホ・タブレット）
+
+紙もスキャナーも要りません。
+
+1. `01_記入帳を開く.cmd` をダブルクリック（`web\phone.html` がブラウザで開きます）。指かペンで 1 字ずつ書き、最後に JSON を保存します。
+   書いた内容はブラウザに保存されるので、途中でやめて続きから書けます。
+2. `02_フォントを作る.cmd` をダブルクリックし、保存した JSON を選びます。
+   ベースフォントの自動選定 → 癖の解析 → 4 つの太さの TTF 生成まで自動で進み、`out\MyPen<日時>\` にできあがります。
+   `sample.png` と `weights.png` で仕上がりを確認できます。
+
+`02` の前に、下の「セットアップ」を一度だけ済ませてください。
+
+## GUI での使い方（紙の記入シート）
 
 1. **記入シートを書き出す** — A4 の PDF を印刷して、各マスに普段どおりの字で書く
 2. **取り込み** — スキャンまたはスマホで撮影した画像を読み込む（四隅のマーカーで自動補正）
@@ -41,20 +60,36 @@ kusefont holdout myproj --count 9 --runs 10
 
 線幅も調整する場合は `--directions both` を指定します。`holdout` は指定数の手本を取り置き、残りの字で推定し直して、通常と向き別補正ありの結果を比較します。プロジェクトは書き換えません。
 
-## セットアップ（開発者向け）
+## セットアップ
+
+Windows 10/11、Python 3.11〜3.13（推奨 3.12）。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
-powershell -ExecutionPolicy Bypass -File scripts\get_fonts.ps1   # OFL フォントを fonts\ に取得
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1       # .venv 作成と依存のインストール
+powershell -ExecutionPolicy Bypass -File scripts\get_fonts.ps1   # ベース候補の OFL フォントを fonts\ に取得
 powershell -ExecutionPolicy Bypass -File scripts\run.ps1         # GUI 起動
 ```
+
+フォントはリポジトリに含めていません。`get_fonts.ps1` が各フォントの配布元（GitHub / Google Fonts）から
+ライセンス文と一緒に取得します。
 
 紙に書かずに動作を試すなら:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-kusefont demo --font fonts\NotoSansJP-VF.ttf --out out\demo
+kusefont demo --font fonts\NotoSansJP\NotoSansJP[wght].ttf --out out\demo --realistic
 ```
+
+## 開発
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pytest                                                     # テスト（フォントが無い環境では一部 skip）
+kusefont bench samples\handwriting\*.ttf --pool fonts                 # 手書き風フォントを正解にした精度の測定
+```
+
+テストは合成の手書き（`simulate.FakeHand`）に既知の癖を与え、解析で復元できるかを往復で確かめています。
+開発の約束ごとと Windows 特有の注意は [CLAUDE.md](CLAUDE.md)（人間の開発者向けにも同じ内容）にまとめています。
 
 ## 仕組み（概要）
 
@@ -64,11 +99,19 @@ kusefont demo --font fonts\NotoSansJP-VF.ttf --out out\demo
 | 癖の数値化 | シアー探索による傾き推定、Hough 変換による横画角度、距離変換による線幅 など（静的） |
 | ベースフォント選び | 静的特徴量の距離 + 形状埋め込みの類似度（ONNX モデルがあれば AI、無ければ HOG） |
 | フォント変形 | アウトラインのオフセット・アフィン変形・揺らぎ（fontTools / skia-pathops、静的） |
+| 字の中の形 | 骨格から同じ線幅で描き直して比べ、オプティカルフローの変位場で輪郭点を動かす（書いた字） |
+| 書いていない字へ | 字種ごとの平均変位場と、偏・旁などの部品単位のずれの転写 |
+| 筆順・終筆 | ひらがな・カタカナ・数字の標準的な書き方の手本と照合（スマホ・液タブの筆跡） |
 
 詳しくは [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、今後の予定は [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## ライセンスについて
 
+- 本アプリのソースコードは [MIT ライセンス](LICENSE) です。
+- `src/kusefont/hitsujun.py` は同じ作者の別プロジェクト fude（MIT）から取り込んだものです。
 - 生成されるフォントはベースフォントの派生物です。ベースフォントのライセンス（多くは SIL OFL 1.1）に従います。
-- OFL の規定により、出力フォントにはベースフォントと異なる名前を付ける必要があります（アプリ側で強制しています）。
-- 本アプリのソースコードは MIT ライセンスです。
+  出力フォントの name テーブルには、ベースのライセンス文と改変元を記録します。
+- OFL の Reserved Font Name の規定により、出力フォントにはベースフォントと異なる名前を付ける必要があります（アプリ側で強制しています）。
+- ベースにできるのは改変・再配布が許可されたフォントだけです。Windows 標準フォント（游ゴシック・メイリオ等）は
+  記入シートのラベル描画にだけ使い、ベースにはしません。
+- 手書きの記入データ（JSON・スキャン画像）と生成したフォントは `samples\` `out\` に置かれ、Git の管理外です。

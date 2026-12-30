@@ -9,3 +9,8 @@ fonts/*
 !fonts/README.md
 *.spec
 samples/
+# 手書きの記入データ（個人の筆跡）を誤って入れない
+kusefont-tablet-*.json
+kusefont-*字-*.json
+# Claude Code のローカル設定
+.claude/settings.local.json
